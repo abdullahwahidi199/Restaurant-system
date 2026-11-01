@@ -15,6 +15,7 @@ from business_analyst.prompts import SYSTEM_PROMPT
 from business_analyst.registry import production_registry
 from business_analyst.service import ConversationService
 from .helpers import DOC, OTHER_DOC, DatabaseFixture, batch, definition, final, invocation
+from .schema_helpers import expand_input_schemas
 
 
 MAP_PREFIX = "Business Capability Map (selection metadata):\n"
@@ -44,6 +45,7 @@ class PipelineContextTests(DatabaseFixture):
             history=history, registry=registry)
         initial, synthesis = requests
         supplied = json.loads(initial["messages"][1]["content"].split("\n", 1)[1])
+        supplied = expand_input_schemas(supplied)
         self.assertEqual(supplied, self.documents.capability_map(principal_for(self.admin), registry))
         retained = json.loads(synthesis["messages"][1]["content"].split("\n", 1)[1])
         expected_tools = [tool for domain in supplied["domains"] for tool in domain["tools"]]
@@ -98,6 +100,7 @@ class PipelineContextTests(DatabaseFixture):
     def test_paginated_record_selection_keeps_catalog_for_a_different_tool(self):
         def select_summary(request):
             catalog = json.loads(maps(request)[0]["content"].split("\n", 1)[1])
+            catalog = expand_input_schemas(catalog)
             tools = {t["id"]: t for domain in catalog["domains"] for t in domain["tools"]}
             self.assertIn("get_contractor_summary", tools)
             self.assertIn("date_from", tools["get_contractor_summary"]["parameters"]["properties"])

@@ -10,6 +10,7 @@ from ai_assistant.model_configuration import ModelConfiguration
 from .context import principal_for
 from .errors import OperationError
 from .executor import BATCH_DEFINITION, BatchExecutor
+from .input_schemas import compact_input_schemas
 from .prompts import SYSTEM_PROMPT
 from .registry import json_bytes
 
@@ -34,7 +35,7 @@ class Engine:
         date_context = {"today": timezone.localdate().isoformat(), "timezone": timezone.get_current_timezone_name()}
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT + "\nTrusted server date context: " + json_bytes(date_context).decode("utf-8")},
-            {"role": "user", "content": "Business Capability Map (selection metadata):\n" + json_bytes(capability_map).decode("utf-8")},
+            {"role": "user", "content": "Business Capability Map (selection metadata):\n" + json_bytes(compact_input_schemas(capability_map)).decode("utf-8")},
             *history,
             {"role": "user", "content": question},
         ]

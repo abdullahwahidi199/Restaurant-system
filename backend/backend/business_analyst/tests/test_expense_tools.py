@@ -26,6 +26,7 @@ from users.models import Staff
 from .contractor_data import create_data
 from .expense_data import create_expense_data
 from .helpers import DatabaseFixture, batch, final, invocation
+from .schema_helpers import expand_input_schemas
 
 EXPENSES = "admin_finance_expenses"
 HISTORY = "admin_finance_expense_detail_history"
@@ -270,7 +271,7 @@ class ExpenseToolTests(DatabaseFixture):
     def test_actual_service_selection_batch_evidence_followup_and_audit(self):
         def select(request):
             supplied = json.loads(request["messages"][1]["content"].split("\n", 1)[1])
-            self.assertEqual(supplied, self.documents.map)
+            self.assertEqual(expand_input_schemas(supplied), self.documents.map)
             self.assertEqual([t["name"] for t in request["tools"]], ["retrieve_business_context"])
             return batch([EXPENSES, HISTORY, CONTRACTORS], [invocation("get_expense_summary", "expense", date_from="2026-01-01", date_to="2026-01-31"),
                 invocation("get_expense_history_summary", "history"), invocation("get_contractor_summary", "contractor")])

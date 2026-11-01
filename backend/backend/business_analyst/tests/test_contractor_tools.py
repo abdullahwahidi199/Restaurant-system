@@ -22,6 +22,7 @@ from business_analyst.models import TurnAudit
 from users.models import Staff
 from .contractor_data import create_data
 from .helpers import DatabaseFixture, batch, final, invocation
+from .schema_helpers import expand_input_schemas
 
 
 class ContractorToolTests(DatabaseFixture):
@@ -265,6 +266,7 @@ class ContractorToolTests(DatabaseFixture):
     def test_model_selects_summary_and_document_in_two_calls_and_audits_actual_data(self):
         def select(request):
             supplied = json.loads(request["messages"][1]["content"].split("\n", 1)[1])
+            supplied = expand_input_schemas(supplied)
             tools = {tool["id"]: tool for domain in supplied["domains"] for tool in domain["tools"]}
             self.assertIn("date_from", tools["get_contractor_summary"]["parameters"]["properties"])
             return batch(["admin_contractors_shared_financial_meaning"], [invocation("get_contractor_summary", "summary", date_from="2026-01-01", date_to="2026-01-31")])

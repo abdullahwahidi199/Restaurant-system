@@ -27,6 +27,14 @@ No search/discovery call is needed; this context change adds no model requests.
 Additional retrieval is bounded to three rounds and five model requests by default.
 See the [Stage 1 pipeline audit](../../../docs/ai_knowledge/business_analyst_stage1_pipeline_report.md)
 for wire measurements, cache tradeoffs and validation limitations.
+The AI-facing map stores complete input schemas once under `$defs`. Each tool's
+`parameters` contains a local reference such as `{"$ref":"#/$defs/p1"}`. The same
+request includes every definition, tool purpose and documentation reference.
+Only identical whole schemas share a definition; fields are not factored out.
+The registry and `DocumentRepository.capability_map()` retain expanded schemas.
+Selected-tool synthesis metadata therefore remains expanded, while selection and
+retry requests use the smaller self-contained map. Backend validation uses the
+original registered schemas. See the [Stage 2 report](../../../docs/ai_knowledge/business_analyst_stage2_schema_report.md).
 The production registry contains 139 read-only tools: 13 [Contractors tools](CONTRACTORS.md),
 five [Expenses tools](EXPENSES.md) in Finance, 30
 [Inventory/Procurement tools](INVENTORY_PROCUREMENT.md), 29
@@ -43,7 +51,7 @@ conversation and audit infrastructure are reused.
 See the [implementation and verification report](../../../docs/ai_knowledge/business_analyst_expenses_refactor_report.md)
 for actual database and live model checks, observed call counts and remaining review items.
 
-The catalog contains only `schema_version`, `id` and `domains`; domains contain
+The source catalog contains only `schema_version`, `id` and `domains`; domains contain
 `id`, a short `description`, `documents` and `tools`. Document entries contain
 only `id`, `title` and a concise selection `description`. All 78 IDs, titles and
 domain mappings are preserved; business definitions stay in the verified documents.

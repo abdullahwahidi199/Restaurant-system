@@ -19,6 +19,7 @@ from business_analyst.tools import definitions
 from .contractor_data import create_data
 from .expense_data import create_expense_data
 from .helpers import batch, definition, final, invocation
+from .schema_helpers import expand_input_schemas
 from .test_inventory_procurement_tools import InventoryProcurementFixture
 
 
@@ -178,6 +179,7 @@ class CompactCapabilityMapTests(CapabilityMapFixture):
                 with self.subTest(question=question, representation=type(repository).__name__):
                     def select(request):
                         capability = json.loads(request["messages"][1]["content"].split("\n", 1)[1])
+                        capability = expand_input_schemas(capability)
                         entries = {t["id"]: t for d in capability["domains"] for t in d["tools"]}
                         self.assertEqual(set(entries), {t.id for t in definitions()})
                         calls = [invocation(name, f"tool_{i}", **params) for i, (name, params) in enumerate(tool_specs)]

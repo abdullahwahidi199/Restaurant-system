@@ -19,6 +19,7 @@ from business_analyst.models import Message, TurnAudit
 from business_analyst.registry import production_registry
 from business_analyst.service import ConversationService
 from .helpers import ADMIN_DOC, DOC, DatabaseFixture, batch, definition, final, invocation
+from .schema_helpers import expand_input_schemas
 
 
 # These IDs are scripted selections, not evidence of autonomous model selection.
@@ -87,6 +88,7 @@ class BehaviorTests(DatabaseFixture):
                     principal_for(self.admin),
                     production_registry(self.documents))
                 supplied = json.loads(provider.requests[0]["messages"][1]["content"].split("\n", 1)[1])
+                supplied = expand_input_schemas(supplied)
                 self.assertEqual(supplied, expected_map)
                 self.assertEqual(sum(len(d["documents"]) for d in supplied["domains"]), 78)
                 self.assertFalse(any(m.get("content", "").startswith("Business Capability Map")
@@ -156,6 +158,7 @@ class BehaviorTests(DatabaseFixture):
         ]
         def select(request):
             supplied = json.loads(request["messages"][1]["content"].split("\n", 1)[1])
+            supplied = expand_input_schemas(supplied)
             tools = {tool["id"]: tool for domain in supplied["domains"] for tool in domain["tools"]}
             self.assertEqual(tools[allowed.id]["parameters"], allowed.parameters)
             self.assertNotIn("output", tools[allowed.id])

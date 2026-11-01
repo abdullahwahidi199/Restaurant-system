@@ -13,6 +13,7 @@ from business_analyst.models import TurnAudit
 from expenses.views import expensesApi
 from .expense_data import create_expense_data
 from .helpers import DatabaseFixture, batch, final, invocation
+from .schema_helpers import expand_input_schemas
 
 ROOT = "/api/business-analyst/"
 DOC = "admin_finance_expenses"
@@ -55,7 +56,7 @@ class ChatIntegrationTests(DatabaseFixture):
                         self.assertEqual(payload.get("reasoning_effort"), None if effort == "none" else effort)
                         if len(requests) == 1:
                             supplied = json.loads(payload["messages"][1]["content"].split("\n", 1)[1])
-                            self.assertEqual(supplied, self.documents.map)
+                            self.assertEqual(expand_input_schemas(supplied), self.documents.map)
                         else:
                             self.assertEqual(payload["messages"][1]["content"], "Explain expense conversion.")
                         message = {"role": "assistant"}
