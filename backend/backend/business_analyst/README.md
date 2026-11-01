@@ -16,15 +16,16 @@ selects known document IDs and registered tools in one `retrieve_business_contex
 call. The executor fetches exact documents and dispatches validated tools; the
 second model call interprets these results. No search/discovery call is needed.
 Additional retrieval is bounded to three rounds and five model requests by default.
-The production registry contains 113 read-only tools: 13 [Contractors tools](CONTRACTORS.md),
+The production registry contains 139 read-only tools: 13 [Contractors tools](CONTRACTORS.md),
 five [Expenses tools](EXPENSES.md) in Finance, 30
 [Inventory/Procurement tools](INVENTORY_PROCUREMENT.md), 29
-[Menu, Kitchen, Production, Feedback and Sales tools](MENU_KITCHEN_SALES.md), and 36
-[Orders, Tables, Reservations and Discounts tools](ORDERS.md).
-Dashboard, HR and Payroll remain documentation-only. Business contracts, handlers, operation
+[Menu, Kitchen, Production, Feedback and Sales tools](MENU_KITCHEN_SALES.md), 36
+[Orders, Tables, Reservations and Discounts tools](ORDERS.md), and 26
+[HR and Payroll tools](HR_PAYROLL.md).
+Dashboard remains documentation-only. Business contracts, handlers, operation
 permission bindings and registration live in `tools.py`. Read-only selectors live
 in `contractors/selectors.py`, `expenses/selectors.py`, `inventory/selectors.py`,
-`menu/selectors.py`, `reports/selectors.py` and `orders/selectors.py`
+`menu/selectors.py`, `reports/selectors.py`, `orders/selectors.py` and `users/selectors.py`
 beside their models.
 The Stage 0 orchestration, scopes,
 conversation and audit infrastructure are reused.
@@ -143,8 +144,10 @@ executor returns `PERMISSION_DENIED`. A handler can raise `OperationError` for s
 structured failures. Unexpected exceptions are sanitized. Tool handlers receive
 immutable trusted context; they must filter queries by its restaurant/branch and
 enforce operation/record permissions themselves. `require_record_scope(record)`
-helps check records against the active branch. Scope is active-branch-only even
-for an Admin. Context is reloaded before each operation; drift fails closed.
+helps check records against the active branch. Scope defaults to the active branch.
+Only tools with explicit authorized branch selection can narrow or expand it;
+their selectors also enforce functional permissions. Context is reloaded before
+each operation; drift fails closed.
 
 Tools run inside independent database savepoints with a SELECT-only SQL guard on
 Django connections. Writes, DDL, stacked statements, SELECT INTO and locking reads
@@ -154,7 +157,7 @@ connections, use side-effecting SQL functions, write files or make mutating netw
 calls. No AI SQL/ORM/Python capability is exposed.
 
 Default limits: 16 operations/batch, 32/turn, 32 KB/document, 40 KB/result,
-140 KB/batch, 200 KB cumulative evidence, 320 KB model context, 32 KB arguments,
+140 KB/batch, 200 KB cumulative evidence, 384 KB model context, 32 KB arguments,
 5 seconds/operation, 20 seconds/provider phase and 90 seconds/engine turn. Provider
 transport timeouts and deadline checks apply. Tool deadlines are cooperative,
 checked before/after handlers and SQL; they cannot forcibly terminate hung Python,

@@ -162,7 +162,7 @@ class InventoryProcurementToolTests(InventoryProcurementFixture):
         self.assertTrue(all(t.read_only for t in definitions))
         for domain in ("inventory", "procurement"):
             self.assertEqual(self.tools.capabilities(domain), next(d["tools"] for d in self.documents.map["domains"] if d["id"] == domain))
-        self.assertLess(len(json_bytes(self.documents.map)), 240000)
+        self.assertLess(len(json_bytes(self.documents.map)), 256000)
         for calls in (self.all_calls()[:15], self.all_calls()[15:]):
             with CaptureQueriesContext(connection) as captured:
                 result = self.execute(calls)

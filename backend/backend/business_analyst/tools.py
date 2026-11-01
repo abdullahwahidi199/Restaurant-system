@@ -15,6 +15,7 @@ from inventory.selectors import (
 from menu.selectors import MenuQueries, MenuQueryError, menu_operation_views, menu_json_values
 from reports.selectors import MenuSalesQueries
 from orders.selectors import OrdersQueries, OrdersQueryError, orders_operation_views
+from users.selectors import HRPayrollQueries, HRQueryError, hr_operation_views
 from .context import principal_for
 from .errors import OperationError
 from .registry import ToolDefinition
@@ -44,7 +45,7 @@ def operation_views(tool_id):
         "list_expense_history": (e.ExpenseHistoryApiView,),
         "get_expense_summary": (e.expensesApi.cls,),
         "get_expense_history_summary": (e.ExpenseHistoryApiView,),
-    }.get(tool_id, ()) or inventory_operation_views(tool_id) or menu_operation_views(tool_id) or orders_operation_views(tool_id)
+    }.get(tool_id, ()) or inventory_operation_views(tool_id) or menu_operation_views(tool_id) or orders_operation_views(tool_id) or hr_operation_views(tool_id)
 
 
 def authorize_tool(tool_id, context, parameters):
@@ -86,7 +87,7 @@ def business_tool(handler):
             raise OperationError("PERMISSION_DENIED")
         try:
             return handler(context, parameters)
-        except (ContractorQueryError, ExpenseQueryError, InventoryQueryError, MenuQueryError, OrdersQueryError) as exc:
+        except (ContractorQueryError, ExpenseQueryError, InventoryQueryError, MenuQueryError, OrdersQueryError, HRQueryError) as exc:
             raise OperationError(exc.code) from None
     return checked
 
@@ -122,6 +123,15 @@ def can_read_business_document(principal, document_id):
         "admin_operations_discount_cards": "list_discount_cards",
         "admin_reports_orders_cards": "get_order_sales_summary",
         "admin_reports_orders_charts_tables": "get_orders_summary",
+        "admin_hr_staff": "list_staff",
+        "admin_hr_attendance": "list_attendance_records",
+        "admin_hr_shifts": "list_shifts",
+        "admin_payroll_shared_scope_dates": "list_payroll_records",
+        "admin_payroll_dashboard": "get_payroll_dashboard_summary",
+        "admin_payroll_wizard": "get_payroll_eligibility_summary",
+        "admin_payroll_records": "list_payroll_records",
+        "admin_payroll_salary_advances": "list_salary_advances",
+        "admin_payroll_payments": "list_payroll_payments",
     }
     tool_id = policy.get(document_id)
     if document_id.startswith("admin_inventory_"):
@@ -1637,8 +1647,163 @@ def orders_definitions():
     return tuple(specs)
 
 
+HP_REF = obj({"id": INTEGER, "name": TEXT})
+HP_CONFIGURATION = obj({"employee": HP_REF, "employment_status": TEXT, "salary_type": TEXT,
+    **{key: DECIMAL for key in ("base_rate","recurring_allowances","recurring_deductions","overtime_rate")},
+    "payment_day": INTEGER, "payroll_enabled": BOOLEAN})
+HP_PERSON = obj({"employee": HP_REF, "role": TEXT, "custom_role": OPTIONAL_TEXT, "employment_status": TEXT,
+    "hire_date": OPTIONAL_TEXT, "shift": mp_nullable(HP_REF), "shift_reference_withheld":BOOLEAN, "branches": paged(HP_REF),
+    "salary_configuration_accessible": BOOLEAN, "payroll_enabled": {"type":["boolean","null"]}})
+HP_SHIFT = obj({"shift": HP_REF, "branch": HP_REF, "start_time": TEXT, "end_time": TEXT,
+    "configured_minutes": DECIMAL, "overnight": BOOLEAN, "assigned_staff_count": INTEGER})
+HP_ATTENDANCE = obj({"id": INTEGER,"employee":HP_REF,"branch":HP_REF,"date":TEXT,"status":TEXT,"shift":mp_nullable(HP_REF)})
+HP_ATT_TOTALS = obj({**{key:INTEGER for key in ("record_count","present","absent","leave","distinct_dates","distinct_employees")},"present_percentage":DECIMAL})
+HP_ATT_GROUP = obj({"label":TEXT,"id":OPTIONAL_ID,"record_count":INTEGER,"present":INTEGER,"absent":INTEGER,"leave":INTEGER,"present_percentage":DECIMAL})
+HP_PAYROLL_REF = obj({"id":INTEGER,"period_start":TEXT,"period_end":TEXT,"run_type":TEXT})
+HP_PAYROLL = obj({"id":INTEGER,"employee":HP_REF,"branch":HP_REF,"run_type":TEXT,"period_start":TEXT,"period_end":TEXT,"status":TEXT,
+    **{key:DECIMAL for key in ("base_salary","allowances","bonuses","overtime_hours","overtime_rate","overtime_amount","gross_salary",
+        "deductions","advance_deductions","net_salary","amount_paid","expense_amount","remaining_balance","recognized_expense")},
+    "generated_at":TEXT,"approved_at":OPTIONAL_TEXT,"paid_at":OPTIONAL_TEXT})
+HP_PAYMENT = obj({"id":INTEGER,"employee":HP_REF,"branch":HP_REF,"payroll":HP_PAYROLL_REF,"date":TEXT,"amount":DECIMAL,"method":TEXT,"created_at":TEXT})
+HP_ADVANCE = obj({"id":INTEGER,"employee":HP_REF,"branch":HP_REF,"date":TEXT,"amount":DECIMAL,"reason":TEXT,"applied":BOOLEAN,
+    "payroll":mp_nullable(HP_PAYROLL_REF),"created_at":TEXT,"created_by":mp_nullable(HP_REF)})
+HP_TOTALS = obj({**{key:INTEGER for key in ("record_count","employee_count","draft_count","approved_count","paid_count","outstanding_record_count",
+    "outstanding_employee_count","unpaid_approved_count","partially_paid_approved_count","zero_net_approved_count","paid_with_remaining_count")},
+    **{key:DECIMAL for key in ("gross","ordinary_deductions","advance_deductions","net","cumulative_paid","calculated_remaining","draft_gross","draft_net",
+    "recognized_expense","recognized_net","approved_outstanding")}})
+HP_PAY_GROUP = obj({"label":TEXT,"id":OPTIONAL_ID,"record_count":INTEGER,
+    **{key:DECIMAL for key in ("gross","net","cumulative_paid","recognized_expense","approved_outstanding")}})
+HP_PAY_SUMMARY = {"totals":HP_TOTALS,**{key:paged(HP_PAY_GROUP) for key in ("employees","statuses","run_types","periods","branches","roles")}}
+HP_PAYMENT_TOTALS = obj({"record_count":INTEGER,"amount":DECIMAL,"employee_count":INTEGER,"payroll_count":INTEGER})
+HP_ADVANCE_TOTALS = obj({"record_count":INTEGER,"amount":DECIMAL,"open_count":INTEGER,"open_amount":DECIMAL,"applied_count":INTEGER,"applied_amount":DECIMAL})
+HP_ACTIVITY_GROUP = obj({"label":TEXT,"id":OPTIONAL_ID,"record_count":INTEGER,"amount":DECIMAL})
+HP_ID = {"type":"integer","minimum":1}
+HP_NAME = {"type":"string","minLength":1,"maxLength":100}
+HP_DATE = {"type":"string","pattern":r"^\d{4}-\d{2}-\d{2}$"}
+HP_DATES = {key:HP_DATE for key in ("date","date_from","date_to")}
+HP_SCOPE = {"requested_branch_id":HP_ID,"all_branches":BOOLEAN}
+HP_EMPLOYEE = {"employee_id":HP_ID,"employee_name":HP_NAME,"employee_role":HP_NAME}
+HP_PAGING = {"page":{"type":"integer","minimum":1,"maximum":10000,"default":1},
+    "page_size":{"type":"integer","minimum":1,"maximum":50,"default":10}}
+HP_PEOPLE = {**HP_EMPLOYEE,"employment_status":choice(["Active","Inactive","Resigned"],"Employment status."),
+    "shift_id":HP_ID,"shift_name":HP_NAME,"payroll_enabled":BOOLEAN,"hire_date_from":HP_DATE,"hire_date_to":HP_DATE}
+HP_PAY_FILTERS = {**HP_EMPLOYEE,**HP_DATES,"payroll_id":HP_ID,"payroll_status":choice(["draft","approved","paid"],"Stored status."),
+    "run_type":choice(["monthly","weekly"],"Payroll run, not salary type."),
+    "date_basis":choice(["period_overlap","period_end","generated","approved","finance_recognition"],"Salary cohort or approval date (Finance falls back to period end)."),
+    "settlement":choice(["unpaid","partial","outstanding","zero_net"],"Current balances; not historical settlement.")}
+HP_GROUP_PAGES = {key:HP_ID for key in ("statuses_page","run_types_page","periods_page","branches_page","roles_page")}
+HP_PAYMENT_FILTERS = {**HP_EMPLOYEE,**HP_DATES,"payment_id":HP_ID,"payroll_id":HP_ID,
+    "payment_method":choice(["cash","card","bank_transfer","mobile_money","cheque","other"],"Recorded method.")}
+HP_ADVANCE_FILTERS = {**HP_EMPLOYEE,**HP_DATES,"advance_id":HP_ID,"payroll_id":HP_ID,"applied":BOOLEAN,"reason_search":HP_NAME}
+
+
+def hp_envelope(fields):
+    return obj({"currency":{"const":"AFN"},"timezone":{"const":"Asia/Kabul"},"as_of":TEXT,
+        "scope":obj({"mode":TEXT,"branch":mp_nullable(HP_REF),"branch_count":INTEGER}),"date_basis":TEXT,
+        "period":obj({"from":OPTIONAL_TEXT,"to":OPTIONAL_TEXT}),
+        "excluded_inconsistent_records":obj({key:OPTIONAL_ID for key in ("payroll","payment","advance","attendance")}),
+        "unattributed_records_included":BOOLEAN,"limitations":array(TEXT),**fields})
+
+
+def _hr_handler(identity, method):
+    def handler(context, parameters):
+        context.check_deadline()
+        result=getattr(HRPayrollQueries(principal=context.principal,operation=identity,parameters=parameters),method)()
+        context.check_deadline()
+        return menu_json_values(result)
+    handler.__name__=identity
+    return business_tool(handler)
+
+
+def hr_payroll_definitions():
+    specs=[]
+    staff="admin_hr_staff"; shifts="admin_hr_shifts"; attendance="admin_hr_attendance"
+    records="admin_payroll_records"; advances="admin_payroll_salary_advances"; payments="admin_payroll_payments"
+    def add(identity,method,parameters,fields,docs,description,returns,domain="hr",required=()):
+        specs.append(ToolDefinition(id=identity,domain=domain,description=description,parameters=obj({**HP_SCOPE,**parameters},required=list(required)),
+            output=hp_envelope(fields),knowledge_ids=tuple(docs),authorize=partial(authorize_tool,identity),handler=_hr_handler(identity,method),returns=returns))
+    add("list_staff","staff_list",{**HP_PEOPLE,**HP_PAGING,"branches_page":HP_ID,"sort":choice(["id","-id","name","-name","hire_date","-hire_date"],"Roster order.")},
+        paged(HP_PERSON)["properties"],[staff],"Current authorized roster; salary fields require separate permission.",
+        "Bounded names, roles, true employment status, visible branch/shift assignments and hire dates; authorized payroll flag, no personal contacts.")
+    add("get_staff_profile","staff_profile",{**HP_EMPLOYEE,**HP_PAGING,"branches_page":HP_ID},{"staff":HP_PERSON,"salary_configuration":mp_nullable(HP_CONFIGURATION),"stations":paged(HP_REF)},[staff,shifts],
+        "One unambiguous scoped profile; never unrestricted employee histories.","Profile, bounded visible stations/branches and independently authorized current salary configuration; no cross-branch histories.")
+    add("get_staff_roster_summary","roster_summary",{**HP_PEOPLE,**HP_PAGING},
+        {"staff_count":INTEGER,"status_counts":array(obj({"status":TEXT,"count":INTEGER})),
+        "groups":paged(obj({"role":TEXT,"employment_status":TEXT,"count":INTEGER})),"with_visible_shift_count":INTEGER,"eligible_count":OPTIONAL_ID},[staff],
+        "Full current Active/Inactive/Resigned roster, role and shift coverage.","Full scoped headcounts and bounded role/status groups; eligible count withheld without salary permission, not employees actually paid.")
+    add("get_staff_payroll_configuration","staff_configuration",HP_EMPLOYEE,{"configuration":HP_CONFIGURATION},[staff,"admin_payroll_wizard"],
+        "Sensitive current salary agreement; explicit salary/payroll permissions required.","One authorized employee's salary type/base rate, recurring fixed allowances/deductions, overtime rate, payment day and enablement; not earnings/payments.")
+    add("list_shifts","shift_list",{"shift_id":HP_ID,"shift_name":HP_NAME,**HP_PAGING},paged(HP_SHIFT)["properties"],[shifts],
+        "Current scoped shifts, including overnight configurations.","Bounded definitions, start/end, overnight-safe duration and scoped assigned employee counts; configured time is not worked/payable hours.")
+    add("get_shift_details","shift_details",{"shift_id":HP_ID,"shift_name":HP_NAME,**HP_PAGING},{"shift":HP_SHIFT,"staff":paged(HP_PERSON)},[shifts],
+        "One shift by ID/unambiguous name and its authorized current assignments.","Shift configuration/duration, full assignment count and bounded directory-only employees; no inferred attendance or salary.")
+    add("get_shifts_summary","shifts_summary",{"shift_id":HP_ID,"shift_name":HP_NAME,**HP_PAGING},
+        {"shift_count":INTEGER,"distinct_assigned_staff_count":INTEGER,"assignment_count":INTEGER,"unassigned_or_inaccessible_shift_staff_count":INTEGER,"shifts":paged(HP_SHIFT)},[shifts],
+        "Full current shift definition and assignment coverage.","Scoped definition/assignment/distinct employee counts, unassigned/inaccessible shift count and bounded shift groups; not presence.")
+    att_filters={**HP_EMPLOYEE,**HP_DATES,"shift_id":HP_ID,"attendance_status":choice(["Present","Absent","Leave"],"Saved status."),"attendance_id":HP_ID}
+    add("list_attendance_records","attendance_list",{**att_filters,**HP_PAGING,"sort":choice(["id","-id","date","-date"],"Saved-entry order.")},
+        paged(HP_ATTENDANCE)["properties"],[attendance,shifts],"Saved attendance by business date; missing entries remain unknown.","Bounded employee/date/shift/status/branch records; no presumed Present/Absent entries and no worked-hour inference.")
+    for identity in ("get_staff_attendance_summary","get_attendance_summary"):
+        add(identity,"attendance_summary",{**att_filters,**HP_PAGING,"include_records":BOOLEAN,"records_page":HP_ID,"shifts_page":HP_ID,"trends_page":HP_ID,
+            "group_by":choice(["day","month"],"Saved-date buckets.")},
+            {"totals":HP_ATT_TOTALS,**{key:paged(HP_ATT_GROUP) for key in ("employees","shifts","trends")},"records":paged(HP_ATTENDANCE)},[attendance,shifts],
+            "Full recorded attendance; staff variant requires one unambiguous employee.","Present/Absent/Leave records and record-based percentage, distinct dates/employees, bounded employee/shift/trends and optional daily rows; no salary deductions.")
+    add("get_payroll_eligibility_summary","eligibility",{**HP_PEOPLE,**HP_PAGING},
+        {"eligible_count":INTEGER,"ineligible_count":INTEGER,"salary_types":array(obj({"salary_type":TEXT,"count":INTEGER})),
+        "employees":paged(obj({"employee":HP_REF,"eligible":BOOLEAN,"reasons":array(TEXT)}))},[staff,"admin_payroll_wizard"],
+        "Read-only wizard eligibility under explicit payroll permissions.","Active plus Payroll Active plus authorized actual assignment; full eligible/ineligible counts, reasons and eligible salary-type counts; never generates payroll.")
+    add("list_payroll_records","payroll_list",{**HP_PAY_FILTERS,**HP_PAGING,"sort":choice(["id","-id","period_start","-period_start","period_end","-period_end","generated_at","-generated_at"],"Payroll order.")},
+        paged(HP_PAYROLL)["properties"],[records],"Scoped saved salary calculations; default inclusive period overlap, no default date bounds.",
+        "Bounded employee/branch/period/status and stored earnings/deductions/net/cumulative paid/current balance, recognized expense and timestamps; drafts separate.","payroll")
+    add("get_payroll_record_details","payroll_details",{"payroll_id":HP_ID,**HP_PAGING,"payments_page":HP_ID,"advances_page":HP_ID,"include_private":BOOLEAN},
+        {"payroll":HP_PAYROLL,"payments":paged(HP_PAYMENT),"advances":paged(HP_ADVANCE),"created_by":mp_nullable(HP_REF),"notes":OPTIONAL_TEXT},[records,payments,advances],
+        "One payroll with independently permitted, fully scoped child histories.","All stored calculation fields and current balance; bounded all-date linked payments/advances, safe creator and optional notes; inconsistent chains withheld.","payroll",["payroll_id"])
+    for identity in ("get_payroll_records_summary","get_payroll_cost_summary","get_outstanding_salaries_summary","get_payroll_status_summary"):
+        add(identity,"payroll_summary",{**HP_PAY_FILTERS,**HP_PAGING,**HP_GROUP_PAGES},HP_PAY_SUMMARY,[records,"admin_payroll_shared_scope_dates"],
+            {"get_payroll_records_summary":"Full scoped payroll calculations; drafts and recognized costs remain separate.",
+             "get_payroll_cost_summary":"Recognized Approved/Paid expense; defaults to Finance approval-date/period-end fallback.",
+             "get_outstanding_salaries_summary":"Current positive Approved net balances, not historical as-of liabilities.",
+             "get_payroll_status_summary":"Stored Draft/Approved/Paid, unpaid/partial/zero-net states and amounts."}[identity],
+            "Full counts, gross/ordinary/advance/net/paid/current-balance measures and recognized expense; bounded employee/status/run/period/branch/current-role groups.","payroll")
+    add("get_staff_payroll_summary","staff_payroll_summary",{**HP_PAY_FILTERS,**HP_PAGING,**HP_GROUP_PAGES},
+        {"employee":HP_REF,"payroll":hp_envelope(HP_PAY_SUMMARY),"all_date_payments":HP_PAYMENT_TOTALS,"all_date_advances":HP_ADVANCE_TOTALS},[records,payments,advances],
+        "One employee's scoped payroll cohort; payment/advance totals independently span all dates.",
+        "Authorized branch-limited salary profile and payroll groups, plus explicitly all-date payment and open/applied advance activity; never employee-wide cross-branch totals.","payroll")
+    add("get_payroll_dashboard_summary","dashboard",{**HP_PAGING,"payments_page":HP_ID,"profiles_page":HP_ID},
+        {"today":TEXT,**{key:DECIMAL for key in ("payroll_cost_this_month","payroll_cost_this_year","pending_payroll","advances_dashboard_figure")},
+        "payroll_enabled_profiles":INTEGER,"awaiting_payroll_record_count":INTEGER,"awaiting_distinct_employee_count":INTEGER,
+        "awaiting_records":paged(HP_PAYROLL),"recent_payments":paged(HP_PAYMENT),"upcoming_profiles":paged(HP_CONFIGURATION)},["admin_payroll_dashboard"],
+        "Faithful scoped dashboard definitions, including future period ends and misleading labels.",
+        "Month/year lower-bound recognized cost, all-period Approved balances, enabled profiles, all issued advances since month start, bounded awaiting/payment/upcoming indicators.","payroll")
+    add("list_salary_advances","advance_list",{**HP_ADVANCE_FILTERS,**HP_PAGING,"sort":choice(["id","-id","date","-date","amount","-amount"],"Advance order.")},
+        paged(HP_ADVANCE)["properties"],[advances],"Issued advances by recorded date; Open/Applied means payroll linkage.",
+        "Bounded employee/branch/date/amount/reason, current linkage and safe payroll references; separate from payments and actual recovery.","payroll")
+    add("get_salary_advance_details","advance_details",{"advance_id":HP_ID,"include_private":BOOLEAN},
+        {"advance":HP_ADVANCE,"notes":OPTIONAL_TEXT,"created_by":mp_nullable(HP_REF)},[advances],"One fully scoped advance; private notes only when explicitly requested.",
+        "Authorized advance profile, linked payroll period, creator/timestamp and optional notes; linkage does not prove cash recovery.","payroll",["advance_id"])
+    add("get_salary_advances_summary","advance_summary",{**HP_ADVANCE_FILTERS,**HP_PAGING,"trends_page":HP_ID},
+        {"totals":HP_ADVANCE_TOTALS,"employees":paged(HP_ACTIVITY_GROUP),"trends":paged(HP_ACTIVITY_GROUP)},[advances],"Full issued, Open and Applied advances by advance date.",
+        "Complete issued/open/applied counts and amounts plus bounded employees/daily trends; no inferred partial recovery or extra salary expense.","payroll")
+    add("list_payroll_payments","payment_list",{**HP_PAYMENT_FILTERS,**HP_PAGING,"sort":choice(["id","-id","date","-date","amount","-amount"],"Payment order.")},
+        paged(HP_PAYMENT)["properties"],[payments],"Recorded salary payment transactions filtered by payment date.",
+        "Bounded payment identity, employee/branch/linked period, amount/method/date/creation time; private references omitted by default, not bank verification.","payroll")
+    add("get_payroll_payment_details","payment_details",{"payment_id":HP_ID,"include_private":BOOLEAN},
+        {"payment":HP_PAYMENT,"reference":OPTIONAL_TEXT,"notes":OPTIONAL_TEXT,"created_by":mp_nullable(HP_REF),"updated_at":TEXT},[payments],
+        "One payment; payroll, employee, tenant and branch must all agree.","Authorized payment/period metadata, creator/timestamps and explicitly requested private reference/notes; no cross-branch parent fallback.","payroll",["payment_id"])
+    add("get_payroll_payments_summary","payment_summary",{**HP_PAYMENT_FILTERS,**HP_PAGING,"methods_page":HP_ID,"trends_page":HP_ID},
+        {"totals":HP_PAYMENT_TOTALS,**{key:paged(HP_ACTIVITY_GROUP) for key in ("employees","methods","trends")}},[payments],
+        "Full recorded disbursements by payment date, not salary-period expense.","Complete payment count/amount and distinct employees/payrolls, bounded method/employee/day groups; payment count is not fully paid employee count.","payroll")
+    add("get_payroll_advance_recovery_summary","recovery",{**HP_PAY_FILTERS,**HP_PAGING},
+        {"payroll_totals":obj({"payroll_count":INTEGER,**{key:DECIMAL for key in ("linked_advance_amount","stored_advance_deductions","effective_net_reduction","excess_deductions")}}),
+        "all_date_advances":HP_ADVANCE_TOTALS,"payrolls":paged(obj({"payroll":HP_PAYROLL_REF,"employee":HP_REF,
+        **{key:DECIMAL for key in ("linked_advance_amount","stored_advance_deductions","effective_net_reduction","linked_minus_effective","excess_deductions")}}))},[records,advances],
+        "Reconcile scoped payroll deductions, linked advances and net-floor effects; no cash-recovery claim.",
+        "Payroll-cohort linked amounts versus saved deductions and expense-minus-net reduction, excess deductions and bounded records; all-date issued/open/applied advances stay separate.","payroll")
+    return tuple(specs)
+
+
 def definitions():
-    return contractor_definitions() + expense_definitions() + inventory_procurement_definitions() + menu_definitions() + orders_definitions()
+    return contractor_definitions() + expense_definitions() + inventory_procurement_definitions() + menu_definitions() + orders_definitions() + hr_payroll_definitions()
 
 
 def register_tools(registry):

@@ -113,7 +113,7 @@ class OrdersToolTests(MenuFixture):
 
     def test_all_36_contracts_execute_validate_and_preserve_previous_77(self):
         self.assertEqual(len(orders_definitions()),36)
-        self.assertEqual(len(definitions()),113)
+        self.assertEqual(len(definitions()),139)
         frozen=json.loads(Path(__file__).with_name("fixtures").joinpath("orders_previous_contracts.sha256.json").read_text(encoding="utf-8"))
         self.assertEqual(len(frozen),77)
         for identity, fields in frozen.items():

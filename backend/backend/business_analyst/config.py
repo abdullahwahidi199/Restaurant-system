@@ -17,7 +17,7 @@ class Limits:
     operation_bytes: int = 40000
     batch_bytes: int = 140000
     evidence_bytes: int = 200000
-    context_bytes: int = 320000
+    context_bytes: int = 384000
     argument_bytes: int = 32000
     output_tokens: int = 2400
     output_characters: int = 16000
