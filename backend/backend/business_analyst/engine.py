@@ -10,8 +10,8 @@ from ai_assistant.model_configuration import ModelConfiguration
 from .context import principal_for
 from .errors import OperationError
 from .executor import BATCH_DEFINITION, BatchExecutor
-from .input_schemas import compact_input_schemas
-from .prompts import SYSTEM_PROMPT
+from .input_schemas import DEFAULT_FORMAT, FORMATS, present_input_schemas
+from .prompts import system_prompt_for
 from .registry import json_bytes
 
 
@@ -23,19 +23,27 @@ class Answer:
 
 
 class Engine:
-    def __init__(self, provider, documents, registry, limits, *, audit=None):
+    def __init__(self, provider, documents, registry, limits, *, audit=None,
+                 capability_format=DEFAULT_FORMAT):
+        if capability_format not in FORMATS:
+            raise ValueError(f"Unsupported capability map representation: {capability_format}")
         self.provider, self.documents, self.registry, self.limits = provider, documents, registry, limits
         self.audit = audit or (lambda event, metadata: None)
+        # Python-only development switch for controlled benchmarks/rollback. All
+        # formats are generated from the same expanded authoritative registry map.
+        self.capability_format = capability_format
 
     def run(self, *, user, question, principal, history=(), request_id, configuration=None):
         configuration = configuration or ModelConfiguration.resolve()
         deadline = time.monotonic() + self.limits.turn_seconds
         executor = BatchExecutor(self.documents, self.registry, self.limits, audit=self.audit)
         capability_map = self.documents.capability_map(principal, self.registry)
+        presented_map = present_input_schemas(capability_map, self.capability_format)
+        system_prompt = system_prompt_for(self.capability_format)
         date_context = {"today": timezone.localdate().isoformat(), "timezone": timezone.get_current_timezone_name()}
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT + "\nTrusted server date context: " + json_bytes(date_context).decode("utf-8")},
-            {"role": "user", "content": "Business Capability Map (selection metadata):\n" + json_bytes(compact_input_schemas(capability_map)).decode("utf-8")},
+            {"role": "system", "content": system_prompt + "\nTrusted server date context: " + json_bytes(date_context).decode("utf-8")},
+            {"role": "user", "content": "Business Capability Map (selection metadata):\n" + json_bytes(presented_map).decode("utf-8")},
             *history,
             {"role": "user", "content": question},
         ]

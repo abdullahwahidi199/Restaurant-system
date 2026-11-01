@@ -14,7 +14,9 @@ from business_analyst.context import principal_for
 from business_analyst.documents import DocumentRepository
 from business_analyst.errors import OperationError
 from business_analyst.executor import BatchExecutor
-from business_analyst.input_schemas import compact_input_schemas
+from business_analyst.input_schemas import (DOMAIN_PARAMETERS_FORMAT, INLINE_FORMAT,
+    SHARED_COMPLETE_FORMAT, compact_input_schemas, domain_input_schemas,
+    present_input_schemas)
 from business_analyst.models import TurnAudit
 from business_analyst.registry import json_bytes, production_registry
 from business_analyst.service import ConversationService
@@ -163,6 +165,154 @@ class SharedInputSchemaTests(SimpleTestCase):
         for identity, entry in entries.items():
             if entry["parameters"].get("required"):
                 self.assertFalse(Draft202012Validator(entry["parameters"]).is_valid({}), identity)
+
+
+class DomainInputSchemaTests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.documents = DocumentRepository()
+        cls.registry = production_registry(cls.documents)
+        cls.original = cls.documents.capability_map(SimpleNamespace(role="Admin"), cls.registry)
+        cls.compact = domain_input_schemas(cls.original)
+
+    def test_every_domain_schema_and_all_metadata_reconstruct_exactly(self):
+        restored = expand_input_schemas(self.compact)
+        self.assertEqual(canonical(restored), canonical(self.original))
+        self.assertEqual(len([t for d in restored["domains"] for t in d["tools"]]), 139)
+        self.assertEqual(sum(len(d["documents"]) for d in restored["domains"]), 78)
+        for domain in restored["domains"]:
+            for tool in domain["tools"]:
+                with self.subTest(domain=domain["id"], tool=tool["id"]):
+                    authoritative = self.registry.get(tool["id"])
+                    self.assertEqual(canonical(tool["parameters"]), canonical(authoritative.parameters))
+                    self.assertEqual(tool["description"], authoritative.description)
+                    self.assertEqual(tool["knowledge_ids"], list(authoritative.knowledge_ids))
+                    Draft202012Validator.check_schema(tool["parameters"])
+
+    def test_local_references_are_complete_collision_free_and_shallow(self):
+        for domain in self.compact["domains"]:
+            if not domain["tools"]:
+                self.assertNotIn("parameter_definitions", domain)
+                continue
+            local = domain["parameter_definitions"]
+            fields, schemas = local["fields"], local["schemas"]
+            self.assertEqual(list(fields), [f"f{i}" for i in range(1, len(fields) + 1)])
+            self.assertEqual(list(schemas), [f"s{i}" for i in range(1, len(schemas) + 1)])
+            used_schemas = {tool["parameters"]["schema_ref"] for tool in domain["tools"]
+                            if set(tool["parameters"]) == {"schema_ref"}}
+            self.assertEqual(used_schemas, set(schemas))
+            uses = {identity: [] for identity in fields}
+            for schema_id, schema in schemas.items():
+                for name, definition in schema["properties"].items():
+                    if isinstance(definition, str):
+                        self.assertRegex(definition, r"^@f[1-9][0-9]*$")
+                        identity = definition[1:]
+                        self.assertIn(identity, fields)
+                        uses[identity].append((schema_id, name))
+            for identity, locations in uses.items():
+                self.assertGreaterEqual(len(locations), 2)
+                self.assertEqual(len({name for _, name in locations}), 1,
+                                 "A field definition must not merge different parameter meanings")
+        contractor = next(tool for domain in self.compact["domains"] for tool in domain["tools"]
+                          if tool["id"] == "get_contractor_summary")
+        self.assertEqual(contractor["parameters"]["type"], "object")
+        self.assertIn("is_active", contractor["parameters"]["properties"])
+        self.assertNotIn("schema_ref", contractor["parameters"])
+        self.assertLess(len(json_bytes(self.compact)),
+                        len(json_bytes(compact_input_schemas(self.original))))
+
+    def test_same_names_with_different_meanings_remain_structurally_distinct(self):
+        original_by_domain = {d["id"]: d for d in self.original["domains"]}
+        restored_by_domain = {d["id"]: d for d in expand_input_schemas(self.compact)["domains"]}
+        expected_variants = {("inventory", "status"): 2, ("contractors", "date_from"): 5,
+                             ("contractors", "status"): 2, ("finance", "date_from"): 3,
+                             ("finance", "group_by"): 2}
+        for (domain_id, name), count in expected_variants.items():
+            def variants(domain):
+                return {canonical(tool["parameters"]["properties"][name])
+                        for tool in domain["tools"] if name in tool["parameters"]["properties"]}
+            with self.subTest(domain=domain_id, property=name):
+                expected = variants(original_by_domain[domain_id])
+                self.assertEqual(len(expected), count)
+                self.assertEqual(variants(restored_by_domain[domain_id]), expected)
+
+    def test_generation_is_deterministic_copy_isolated_and_rejects_compact_input(self):
+        fresh = DocumentRepository()
+        second = domain_input_schemas(
+            fresh.capability_map(SimpleNamespace(role="Admin"), production_registry(fresh)))
+        self.assertEqual(json_bytes(second), json_bytes(self.compact))
+        changed = copy.deepcopy(self.compact)
+        operations = next(d for d in changed["domains"] if d["id"] == "operations")
+        operations["parameter_definitions"]["fields"]["f1"].clear()
+        operations["documents"].clear()
+        self.assertEqual(json_bytes(domain_input_schemas(self.original)), json_bytes(self.compact))
+        self.assertEqual(canonical(expand_input_schemas(self.compact)), canonical(self.original))
+        with self.assertRaises(ValueError):
+            domain_input_schemas(self.compact)
+        with self.assertRaises(ValueError):
+            domain_input_schemas(compact_input_schemas(self.original))
+
+    def test_nested_constraints_annotations_and_unprofitable_fields_are_lossless(self):
+        common = {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": True,
+                  "items": {"type": "object", "additionalProperties": False,
+                            "required": ["id"], "properties": {
+                                "id": {"type": "integer", "minimum": 1},
+                                "code": {"type": "string", "pattern": "^[A-Z]{2}$"}}},
+                  "x-meaning": "same domain product references"}
+        schemas = [
+            {"type": "object", "additionalProperties": False, "properties": {
+                "products": common, "flag": {"type": "boolean"}, "tiny": {}}, "required": ["products"]},
+            {"type": "object", "additionalProperties": False, "properties": {
+                "products": dict(reversed(list(copy.deepcopy(common).items()))),
+                "flag": {"type": "boolean"}, "tiny": {},
+                "limit": {"type": "integer", "default": 2}},
+             "required": ["products"]},
+            {"type": "object", "additionalProperties": False, "properties": {
+                "products": {**copy.deepcopy(common), "maxItems": 4}}, "required": ["products"]},
+        ]
+        catalog = {"schema_version": 1, "id": "synthetic", "domains": [{
+            "id": "menu", "description": "Synthetic", "documents": [],
+            "tools": [{"id": f"t{i}", "parameters": schema} for i, schema in enumerate(schemas)]}]}
+        compact = domain_input_schemas(catalog)
+        restored = expand_input_schemas(compact)
+        self.assertEqual(canonical(restored), canonical(catalog))
+        fields = compact["domains"][0]["parameter_definitions"]["fields"]
+        product_aliases = [value for schema in compact["domains"][0]["parameter_definitions"]["schemas"].values()
+                           for name, value in schema["properties"].items()
+                           if name == "products" and isinstance(value, str)]
+        tiny_definitions = [value for schema in compact["domains"][0]["parameter_definitions"]["schemas"].values()
+                            for name, value in schema["properties"].items() if name == "tiny"]
+        self.assertEqual(len(product_aliases), 2)
+        self.assertEqual(len(set(product_aliases)), 1)
+        self.assertEqual(fields[product_aliases[0][1:]]["x-meaning"], "same domain product references")
+        self.assertTrue(all(isinstance(definition, dict) for definition in tiny_definitions))
+
+    def test_five_domains_validate_arguments_defaults_and_constraints_identically(self):
+        entries = {t["id"]: t for d in expand_input_schemas(self.compact)["domains"] for t in d["tools"]}
+        for identity, valid, invalids in CASES:
+            original = self.registry.get(identity)
+            reconstructed = replace(original, parameters=entries[identity]["parameters"])
+            with self.subTest(tool=identity):
+                expected = self.registry.validate_parameters(original, valid)
+                self.assertEqual(self.registry.validate_parameters(reconstructed, valid), expected)
+                for invalid in [*invalids, {"restaurant_id": 1}]:
+                    for tool in (original, reconstructed):
+                        with self.assertRaises(OperationError) as caught:
+                            self.registry.validate_parameters(tool, invalid)
+                        self.assertEqual(caught.exception.code, "INVALID_PARAMETERS")
+
+    def test_development_formats_all_derive_from_the_same_expanded_map(self):
+        inline = present_input_schemas(self.original, INLINE_FORMAT)
+        complete = present_input_schemas(self.original, SHARED_COMPLETE_FORMAT)
+        domain = present_input_schemas(self.original, DOMAIN_PARAMETERS_FORMAT)
+        for presented in (inline, complete, domain):
+            self.assertEqual(canonical(expand_input_schemas(presented)), canonical(self.original))
+        self.assertEqual(canonical(inline), canonical(self.original))
+        self.assertLess(len(json_bytes(domain)), len(json_bytes(complete)))
+        self.assertLess(len(json_bytes(complete)), len(json_bytes(inline)))
+        with self.assertRaises(ValueError):
+            present_input_schemas(self.original, "remote_schema_fetch")
 
 
 class SharedSchemaExecutionTests(DatabaseFixture):

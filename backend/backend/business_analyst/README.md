@@ -227,3 +227,18 @@ checksums. Use an isolated copy exported with `git -c core.autocrlf=false archiv
 and build the existing operator index there for regression verification. Do not
 change frozen checksums or verified knowledge to hide line-ending drift. See the
 Stage 0 report for the actual runs and reproduced unrelated timestamp failures.
+
+## Capability Map schema presentation
+
+The registry and `DocumentRepository.capability_map()` retain complete authoritative
+input schemas. At the initial model-request boundary, `input_schemas` creates a
+lossless AI-facing presentation. The production default shares complete schemas and
+profitable identical fields within each domain. References never cross domains,
+and `get_contractor_summary` remains inline as a reliability fallback. Backend
+validation, defaults, authorization and execution always use the original registry.
+
+For development benchmarks or rollback, `Engine(capability_format=...)` accepts the
+Python-only values `inline`, `shared_complete`, and `domain_parameters`. This is not
+an API/model setting and does not create another schema registry or model call.
+See `docs/ai_knowledge/business_analyst_stage3_domain_schema_report.md` for exact
+bytes, reconstruction tests and the A/B/C DeepSeek comparison.

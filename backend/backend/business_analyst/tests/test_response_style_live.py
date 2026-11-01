@@ -65,7 +65,7 @@ class ResponseStyleLiveComparisonTests(DatabaseFixture):
                 # Allow a slow remote evaluation without changing production limits.
                 with self.subTest(case=number, prompt=label), override_settings(DEEPSEEK_API_KEY=key,
                         BUSINESS_ANALYST_LIMITS={"provider_timeout": 60, "turn_seconds": 180}), \
-                        patch("business_analyst.engine.SYSTEM_PROMPT", prompt), \
+                        patch("business_analyst.engine.system_prompt_for", return_value=prompt), \
                         patch("business_analyst.engine.timezone.localdate", return_value=date(2026, 11, 1)):
                     row = {"case": number, "prompt": label, "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
                         "question": question, "validation": "failed"}
