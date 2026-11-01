@@ -30,6 +30,7 @@ from users.payroll_services import salary_base_for_period
 from users.selectors import HRPayrollQueries, HRQueryError
 from menu.selectors import KABUL
 from .helpers import DatabaseFixture, batch, final, invocation
+from .stage4_metadata import is_stage4_metadata_change
 
 NOW=datetime(2026,11,1,10,0,tzinfo=KABUL)
 
@@ -146,6 +147,8 @@ class HRPayrollToolsTests(HRPayrollFixture):
         for identity,fields in baseline.items():
             tool=self.registry.get(identity)
             for key,expected in fields.items():
+                if is_stage4_metadata_change(identity,key):
+                    continue
                 value=list(tool.knowledge_ids) if key=="knowledge_ids" else getattr(tool,key)
                 self.assertEqual(hashlib.sha256(json_bytes(value)).hexdigest(),expected,(identity,key))
         entries={t["id"]:t for d in self.documents.map["domains"] for t in d["tools"]}
@@ -254,6 +257,8 @@ class HRPayrollToolsTests(HRPayrollFixture):
         self.assertEqual(Decimal(row["totals"]["present_percentage"]),Decimal("33.33"))
         self.assertEqual(self.call("list_attendance_records",date="2026-10-04")["pagination"]["total"],0)
         self.assertEqual(self.call("get_attendance_summary",date="2026-10-01")["totals"]["record_count"],3)
+        with self.assertRaises(OperationError):
+            self.call("get_staff_attendance_summary")
 
     def test_shifts_overnight_and_employment_status_are_not_payable_hours(self):
         row=self.call("get_shift_details",shift_name="Night")["shift"]
@@ -373,6 +378,17 @@ class HRPayrollToolsTests(HRPayrollFixture):
         report=FinanceReportService.profit_loss("2026-10-01","2026-10-31",self.restaurant,self.branch)
         value=self.call("get_payroll_cost_summary",date_from="2026-10-01",date_to="2026-10-31")["totals"]["recognized_expense"]
         self.assertEqual(Decimal(value),Decimal(str(report["expenses"]["payroll_expenses"])))
+
+    def test_payroll_summary_scopes_match_their_selection_metadata(self):
+        parameters={"date_from":"2026-01-01","date_to":"2027-12-31","page_size":50}
+        records=self.call("get_payroll_records_summary",**parameters)
+        self.assertEqual(self.call("get_payroll_status_summary",**parameters),records)
+        cost=self.call("get_payroll_cost_summary",date_basis="period_overlap",**parameters)
+        outstanding=self.call("get_outstanding_salaries_summary",**parameters)
+        self.assertEqual(cost["totals"]["draft_count"],0)
+        self.assertEqual(cost["totals"]["record_count"],records["totals"]["approved_count"]+records["totals"]["paid_count"])
+        self.assertEqual(outstanding["totals"]["record_count"],outstanding["totals"]["outstanding_record_count"])
+        self.assertTrue(all(row["label"] == "approved" for row in outstanding["statuses"]["results"]))
 
     def test_detail_child_pages_are_bounded_and_totals_do_not_use_only_one_page(self):
         one=self.call("get_payroll_records_summary",page_size=1)

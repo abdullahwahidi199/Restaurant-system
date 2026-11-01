@@ -25,6 +25,7 @@ from orders.seriailizers import DiscountRequestSerializer, TablePanelSerializer
 from reports.services.finance import FinanceReportService
 from reports.services.orders import OrderReportService
 from .helpers import batch, final, invocation
+from .stage4_metadata import is_stage4_metadata_change
 from .test_menu_tools import MenuFixture
 
 NOW = datetime(2026, 11, 1, 16, 30, tzinfo=KABUL)
@@ -119,6 +120,8 @@ class OrdersToolTests(MenuFixture):
         for identity, fields in frozen.items():
             tool=self.tools.get(identity)
             for key, expected in fields.items():
+                if is_stage4_metadata_change(identity,key):
+                    continue
                 value=list(tool.knowledge_ids) if key=="knowledge_ids" else getattr(tool,key)
                 self.assertEqual(hashlib.sha256(json_bytes(value)).hexdigest(),expected,(identity,key))
         entries={tool["id"]:tool for domain in self.documents.map["domains"] for tool in domain["tools"]}
@@ -176,6 +179,16 @@ class OrdersToolTests(MenuFixture):
         self.assertGreater(first["totals"]["order_count"],len(first["by_status"]["results"]))
         total=sum(row["order_count"] for row in self.call("get_order_status_summary",page_size=50)["by_status"]["results"])
         self.assertEqual(total,first["totals"]["order_count"])
+
+    def test_summary_focus_aliases_share_data_but_sales_restricts_to_success(self):
+        parameters={"date":"2026-10-10","page_size":50}
+        general=self.call("get_orders_summary",**parameters)
+        for identity in ("get_order_status_summary","get_order_type_summary","get_order_charges_summary","get_order_fulfillment_summary"):
+            with self.subTest(tool=identity):
+                self.assertEqual(self.call(identity,**parameters),general)
+        sales=self.call("get_order_sales_summary",**parameters)
+        self.assertLess(sales["totals"]["order_count"],general["totals"]["order_count"])
+        self.assertEqual(sales["totals"]["order_count"],sales["totals"]["successful_order_count"])
 
     def test_status_type_groups_and_type_averages_reconcile(self):
         row=self.call("get_order_type_summary",date="2026-10-10",page_size=50)
@@ -420,6 +433,13 @@ class OrdersToolTests(MenuFixture):
         self.assertEqual(Decimal(row["totals"]["dynamic_duration_rate_total"]),200)
         self.assertEqual(row["linked_orders"]["pagination"]["total"],2)
         self.assertEqual({r["reservation"]["id"] for r in row["linked_orders"]["results"]},{self.fee.pk})
+
+    def test_reservation_focus_aliases_return_the_same_comprehensive_data(self):
+        parameters={"date_from":"2026-10-01","date_to":"2026-11-30","page_size":50}
+        expected=self.call("get_reservations_summary",**parameters)
+        for identity in ("get_reservation_financial_summary","get_reservation_guest_demand_summary"):
+            with self.subTest(tool=identity):
+                self.assertEqual(self.call(identity,**parameters),expected)
 
     def test_unsafe_related_scope_is_excluded_and_not_financially_exposed(self):
         Order.objects.filter(pk=self.money_order.pk).update(table=self.other_table)

@@ -1267,17 +1267,31 @@ def menu_definitions():
         "uses_daily_production": BOOLEAN, "has_recipe": BOOLEAN, "sort": MP_PRODUCT_SORT}, MP_PRODUCT, [menu],
         "List dishes only; current price, category/station and effective selling/stock/manual/production availability. Recipe filters require recipe access.",
         "Paginated ordinary dishes with multilingual descriptions, current price, category, assigned/effective station, availability flags/reason and current prepared portions; no platters.", argument="dish")
+    menu_item_profile_descriptions = {
+        "get_menu_item_details": "Compatibility alias for get_menu_item_summary: the same complete current one-dish profile by ID or unambiguous name; not sales.",
+        "get_menu_item_summary": "Primary tool for one complete current dish profile by ID or unambiguous name: configuration, availability, recipe and cost; not sales.",
+    }
+    menu_item_profile_returns = {
+        "get_menu_item_details": "The same authorized current dish profile as get_menu_item_summary: configuration/routing, availability/prepared portions, batch metadata, recipe/shortages, cost estimates and containing platters; child pages are bounded.",
+        "get_menu_item_summary": "Complete authorized current dish configuration/routing, availability/prepared portions, batch metadata, recipe/shortages, estimated cost/profit/margin and containing platters; child pages are bounded.",
+    }
     for identity in ("get_menu_item_details", "get_menu_item_summary"):
         add(identity, "profile", {**MP_DISH, **MP_PAGING, **MP_CHILD_PAGES}, {"profile": MP_PROFILE}, [menu, station],
-            "Complete current dish profile by ID or unambiguous name; get_menu_item_summary is the primary full-profile tool, not a sales report.",
-            "Dish configuration/routing, availability/prepared portions, independently authorized current batch metadata, recipe/shortages, estimated cost/profit/margin and containing platters; child pages are bounded and unauthorized fields withheld.", argument="dish")
+            menu_item_profile_descriptions[identity], menu_item_profile_returns[identity], argument="dish")
     records("list_platters", "list_products", {**MP_FILTERS, **MP_PLATTER, "sort": MP_PRODUCT_SORT}, MP_PRODUCT, [menu],
         "List independently sellable platters with their own price, category/station, availability and component count.",
         "Paginated platter catalogue records with multilingual descriptions, current own selling price/station, stored effective availability and component dish count; components are not separate sales.", argument="platter")
+    platter_profile_descriptions = {
+        "get_platter_details": "Compatibility alias for get_platter_summary: the same complete current one-platter profile by ID or unambiguous name; not sales.",
+        "get_platter_summary": "Primary tool for one complete current platter profile by ID or unambiguous name: configuration, components, availability and cost; not sales.",
+    }
+    platter_profile_returns = {
+        "get_platter_details": "The same authorized current platter profile as get_platter_summary: own price/routing, exact component quantities, cost/profit/margin estimates, availability and unavailable components; child pages are bounded.",
+        "get_platter_summary": "Complete authorized current platter price/routing, exact component quantities, estimated cost/profit/margin, availability and unavailable components; child pages are bounded and costing limitations explicit.",
+    }
     for identity in ("get_platter_details", "get_platter_summary"):
         add(identity, "profile", {**MP_PLATTER, **MP_PAGING, **MP_CHILD_PAGES}, {"profile": MP_PROFILE}, [menu, station],
-            "Complete current platter profile by ID or unambiguous name, including fractional component quantities and current estimates.",
-            "Own platter price/routing, exact component quantities, estimated cost/profit/margin, current availability and unavailable components; bounded child pages and explicit costing limitations.", argument="platter")
+            platter_profile_descriptions[identity], platter_profile_returns[identity], argument="platter")
     records("list_menu_item_recipes", "list_recipes", {**MP_DISH, **IP_INGREDIENT, **MP_CATEGORY_FILTER}, MP_RECIPE, [menu, "admin_inventory_ingredients"],
         "Current per-portion MenuItemIngredient relationships; supports reverse ingredient lookup, not actual consumption.",
         "Paginated dish/ingredient recipe references, stock unit and exact requirement; authorized effective current unit cost, contribution, quantity and one-portion shortage; no activity history.")
@@ -1547,16 +1561,22 @@ def orders_definitions():
     add("get_order_item_details", "line_details", {"order_item_id": OS_ID}, {"item": OS_LINE}, order_docs,
         "One actual OrderItem by ID with parent authorization; no invented line history.",
         "Current line/parent identity, product/quantity, snapshot/effective price, subtotal, status, permitted actors, timestamps, station, notes and printing metadata.", required=["order_item_id"])
-    for identity, description in (
-        ("get_orders_summary", "All-status order activity, success/cancellation counts and values; full filtered population."),
-        ("get_order_status_summary", "Current order-status counts, percentages, types and calculated values, not status-transition history."),
-        ("get_order_type_summary", "Dine-in/takeaway/delivery comparison with current status distribution and separate successful revenue."),
-        ("get_order_sales_summary", "Completed/Delivered revenue by order creation date, with discounted food/delivery/eligible reservation components."),
-        ("get_order_charges_summary", "Composition of charges for explicit status/type/date filters; all-status calculated values are not revenue."),
-        ("get_order_fulfillment_summary", "Current operational status distribution of matching orders, including all finalized and unfinished states."),
+    for identity, description, returns in (
+        ("get_orders_summary", "Primary general overview of the full filtered all-status order population; use when no narrower status, type, sales, charges or fulfillment emphasis is requested.",
+         "All matching order/line/quantity counts, current status/type percentages, all-status calculated values, separate Completed/Delivered revenue, charge components, discounts, bounded trends and unsafe-link exclusions."),
+        ("get_order_status_summary", "Status-focused view of the same full all-status population as get_orders_summary: current status counts, percentages and type cross-tabs; not transition history.",
+         "All matching totals plus current status groups and status-by-type groups, with all-status calculated values kept separate from Completed/Delivered revenue; bounded creation-date trends and unsafe-link exclusions."),
+        ("get_order_type_summary", "Type-focused view of the same full all-status population as get_orders_summary: compare dine-in, takeaway and delivery with current status cross-tabs.",
+         "All matching totals plus dine-in/takeaway/delivery groups and status-by-type groups, including quantities, all-status calculated values and separate Completed/Delivered revenue; bounded creation-date trends."),
+        ("get_order_sales_summary", "Sales/revenue view that restricts the population to current Completed/Delivered orders by order creation date; not payment collection or status history.",
+         "Completed/Delivered order/line/quantity counts and revenue, discounted food, delivery and eligible reservation components, type/status groups, bounded creation-date trends and unsafe-link exclusions."),
+        ("get_order_charges_summary", "Charge-composition view of the same full filtered all-status population as get_orders_summary: food, reservation, delivery and discount components; calculated value is not revenue.",
+         "All matching totals with food, eligible reservation, delivery and discount components, plus status/type groups, separate Completed/Delivered revenue, bounded creation-date trends and unsafe-link exclusions."),
+        ("get_order_fulfillment_summary", "Fulfillment-focused view of the same current all-status population as get_order_status_summary; use for finalized versus unfinished states, not transitions or delivery duration.",
+         "All matching current finalized and unfinished status counts, percentages, type cross-tabs, quantities and values, with Completed/Delivered revenue separate; bounded creation-date trends, no transition timeline."),
     ):
         add(identity, "summary", {**OS_ORDER_FILTERS, **OS_ANALYSIS}, OS_SUMMARY, order_docs + report_docs, description,
-            "Full order/line/quantity counts, status/type percentages, all-status values versus successful revenue, average successful value, item/reservation/delivery/discount totals, bounded trends and unsafe-link exclusions.",
+            returns,
             domain="finance" if identity in ("get_order_sales_summary", "get_order_charges_summary") else "operations")
     add("get_order_preparation_summary", "preparation", {**OS_ORDER_FILTERS, **OS_TRENDS, "slowest_page": OS_ID}, OS_PREPARATION, order_docs + report_docs,
         "Recorded preparation_start-to-end durations, not total customer wait or delivery time; missing/negative durations separate.",
@@ -1606,10 +1626,21 @@ def orders_definitions():
         {"reservation": OS_RESERVATION, "phone": TEXT, "notes": OPTIONAL_TEXT, "linked_orders": paged(OS_ORDER)}, reservations + order_docs,
         "Full booking by ID/restaurant number with authorized contacts, current computed charge and linked orders.",
         "Booking/contact/notes/timestamps, stored amount and prepayment versus dynamic duration/rate charge, unfloored display balance and bounded current linked orders; Free computed display is not an actual fee.")
+    reservation_summary_metadata = {
+        "get_reservations_summary": (
+            "Primary comprehensive booking-date summary: guest demand, current status/type and distinct stored, prepaid and calculated financial measures; not order revenue.",
+            "All matching reservation/guest totals and financial measures, with bounded status, type, table, date, start-hour and capacity groups plus linked-order references; booked guests are not attendance."),
+        "get_reservation_financial_summary": (
+            "Financial-intent alias over the same comprehensive booking summary as get_reservations_summary; use for stored amounts, prepayments, dynamic charges and displayed balances, not order revenue.",
+            "All matching stored amounts, recorded prepayments, dynamic and eligible charges and displayed balances, plus the same bounded demand/status/table groups and linked-order references; booking totals remain separate from order revenue."),
+        "get_reservation_guest_demand_summary": (
+            "Guest-demand-intent alias over the same comprehensive booking summary as get_reservations_summary; use for booked guests by date, start hour, type, table or capacity; not attendance.",
+            "All matching reservation and booked-guest totals with bounded date, start-hour, type, table and capacity groups, plus the same financial/status fields and linked-order references; bookings do not prove attendance."),
+    }
     for identity in ("get_reservations_summary", "get_reservation_financial_summary", "get_reservation_guest_demand_summary"):
+        description, returns = reservation_summary_metadata[identity]
         add(identity, "reservation_summary", {**OS_RES_FILTERS, **OS_RES_PAGES}, OS_RES_SUMMARY, reservations,
-            "Full booking-date aggregates: demand/status/type plus distinct stored, prepaid and current calculated financial measures; never standalone successful-order revenue.",
-            "Full reservation/guest totals, stored amounts, recorded prepayments, dynamic/eligible charges and display balances; bounded status/type/table/date/hour/capacity groups, linked-order pages and distinct order count; booking totals stay separate.",
+            description, returns,
             domain="finance" if identity == "get_reservation_financial_summary" else "operations")
     add("list_discount_requests", "request_list", {**OS_REQUEST_FILTERS, **OS_PAGING, "sort": choice(["id", "-id", "created_at", "-created_at", "discount_percent", "-discount_percent"], "Request ordering.")}, paged(OS_REQUEST)["properties"], requests,
         "Admin/BranchAdmin all-request records by request creation time; pending requests are separate from applied order discounts.",
@@ -1743,11 +1774,20 @@ def hr_payroll_definitions():
     att_filters={**HP_EMPLOYEE,**HP_DATES,"shift_id":HP_ID,"attendance_status":choice(["Present","Absent","Leave"],"Saved status."),"attendance_id":HP_ID}
     add("list_attendance_records","attendance_list",{**att_filters,**HP_PAGING,"sort":choice(["id","-id","date","-date"],"Saved-entry order.")},
         paged(HP_ATTENDANCE)["properties"],[attendance,shifts],"Saved attendance by business date; missing entries remain unknown.","Bounded employee/date/shift/status/branch records; no presumed Present/Absent entries and no worked-hour inference.")
+    attendance_summary_metadata = {
+        "get_staff_attendance_summary": (
+            "One required unambiguous employee's saved Present/Absent/Leave records and trends; missing entries remain unknown and no salary deduction is inferred.",
+            "The selected employee's saved attendance totals, record-based percentage and bounded shift/trend/optional daily rows; no presumed entries, worked hours or salary deductions."),
+        "get_attendance_summary": (
+            "General scoped summary of saved Present/Absent/Leave records across matching employees; optional employee filters do not require one employee.",
+            "All matching saved-record totals, distinct dates/employees, record-based percentage and bounded employee/shift/trend/optional daily rows; no presumed entries, worked hours or salary deductions."),
+    }
     for identity in ("get_staff_attendance_summary","get_attendance_summary"):
+        description, returns = attendance_summary_metadata[identity]
         add(identity,"attendance_summary",{**att_filters,**HP_PAGING,"include_records":BOOLEAN,"records_page":HP_ID,"shifts_page":HP_ID,"trends_page":HP_ID,
             "group_by":choice(["day","month"],"Saved-date buckets.")},
             {"totals":HP_ATT_TOTALS,**{key:paged(HP_ATT_GROUP) for key in ("employees","shifts","trends")},"records":paged(HP_ATTENDANCE)},[attendance,shifts],
-            "Full recorded attendance; staff variant requires one unambiguous employee.","Present/Absent/Leave records and record-based percentage, distinct dates/employees, bounded employee/shift/trends and optional daily rows; no salary deductions.")
+            description, returns)
     add("get_payroll_eligibility_summary","eligibility",{**HP_PEOPLE,**HP_PAGING},
         {"eligible_count":INTEGER,"ineligible_count":INTEGER,"salary_types":array(obj({"salary_type":TEXT,"count":INTEGER})),
         "employees":paged(obj({"employee":HP_REF,"eligible":BOOLEAN,"reasons":array(TEXT)}))},[staff,"admin_payroll_wizard"],
@@ -1758,13 +1798,24 @@ def hr_payroll_definitions():
     add("get_payroll_record_details","payroll_details",{"payroll_id":HP_ID,**HP_PAGING,"payments_page":HP_ID,"advances_page":HP_ID,"include_private":BOOLEAN},
         {"payroll":HP_PAYROLL,"payments":paged(HP_PAYMENT),"advances":paged(HP_ADVANCE),"created_by":mp_nullable(HP_REF),"notes":OPTIONAL_TEXT},[records,payments,advances],
         "One payroll with independently permitted, fully scoped child histories.","All stored calculation fields and current balance; bounded all-date linked payments/advances, safe creator and optional notes; inconsistent chains withheld.","payroll",["payroll_id"])
+    payroll_summary_metadata = {
+        "get_payroll_records_summary": (
+            "Primary comprehensive payroll-cohort summary across matching Draft, Approved and Paid records; saved calculations, payments, balances and recognized cost stay distinct.",
+            "All matching record/employee and Draft/Approved/Paid counts, gross, deductions, net, cumulative paid, current balances and recognized cost, with bounded employee/status/run/period/branch/role groups."),
+        "get_payroll_cost_summary": (
+            "Recognized payroll-cost summary restricted to Approved/Paid records; defaults to approval date with period-end fallback (finance_recognition), not payment date.",
+            "Approved/Paid matching records only: recognized gross-minus-ordinary-deductions cost, net, cumulative paid and current balances, with bounded employee/status/run/period/branch/role groups."),
+        "get_outstanding_salaries_summary": (
+            "Current outstanding salary summary restricted to Approved records with a positive net-minus-paid balance; period filters are not a historical as-of liability snapshot.",
+            "Approved records with positive current balances only: record/employee counts, gross, deductions, net, cumulative paid and outstanding totals, with bounded employee/run/period/branch/role groups."),
+        "get_payroll_status_summary": (
+            "Status-focused alias over the same comprehensive cohort as get_payroll_records_summary; use for Draft/Approved/Paid and current unpaid, partial, outstanding or zero-net states.",
+            "All matching Draft/Approved/Paid and current settlement-state counts and amounts, plus gross, deductions, net, cumulative paid, balances and recognized cost with bounded status and cohort groups."),
+    }
     for identity in ("get_payroll_records_summary","get_payroll_cost_summary","get_outstanding_salaries_summary","get_payroll_status_summary"):
+        description, returns = payroll_summary_metadata[identity]
         add(identity,"payroll_summary",{**HP_PAY_FILTERS,**HP_PAGING,**HP_GROUP_PAGES},HP_PAY_SUMMARY,[records,"admin_payroll_shared_scope_dates"],
-            {"get_payroll_records_summary":"Full scoped payroll calculations; drafts and recognized costs remain separate.",
-             "get_payroll_cost_summary":"Recognized Approved/Paid expense; defaults to Finance approval-date/period-end fallback.",
-             "get_outstanding_salaries_summary":"Current positive Approved net balances, not historical as-of liabilities.",
-             "get_payroll_status_summary":"Stored Draft/Approved/Paid, unpaid/partial/zero-net states and amounts."}[identity],
-            "Full counts, gross/ordinary/advance/net/paid/current-balance measures and recognized expense; bounded employee/status/run/period/branch/current-role groups.","payroll")
+            description, returns,"payroll")
     add("get_staff_payroll_summary","staff_payroll_summary",{**HP_PAY_FILTERS,**HP_PAGING,**HP_GROUP_PAGES},
         {"employee":HP_REF,"payroll":hp_envelope(HP_PAY_SUMMARY),"all_date_payments":HP_PAYMENT_TOTALS,"all_date_advances":HP_ADVANCE_TOTALS},[records,payments,advances],
         "One employee's scoped payroll cohort; payment/advance totals independently span all dates.",

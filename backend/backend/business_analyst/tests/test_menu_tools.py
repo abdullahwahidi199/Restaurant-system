@@ -275,6 +275,17 @@ class MenuToolTests(MenuFixture):
         with self.assertRaises(OperationError):
             self.call("get_kitchen_station_details", station_name="Main Kitchen")
 
+    def test_profile_compatibility_aliases_return_the_same_authorized_data(self):
+        for details, summary, parameters in (
+                ("get_menu_item_details", "get_menu_item_summary", {"menu_item_name": "Chicken Burger"}),
+                ("get_platter_details", "get_platter_summary", {"platter_name": "Family Platter"})):
+            with self.subTest(details=details):
+                detail_result=self.call(details, **parameters)
+                summary_result=self.call(summary, **parameters)
+                detail_result.pop("as_of")
+                summary_result.pop("as_of")
+                self.assertEqual(detail_result, summary_result)
+
     def test_unique_partial_names_resolve_and_ambiguous_partial_names_do_not(self):
         profile = self.call("get_menu_item_summary", menu_item_name="Chicken")["profile"]
         self.assertEqual(profile["product"]["name"], "Chicken Burger")
