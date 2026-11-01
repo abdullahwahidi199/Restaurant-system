@@ -33,7 +33,7 @@ class HRPayrollConversationTests(HRPayrollFixture):
         self.assertEqual(len(provider.requests),2)
         for request in provider.requests:
             self.assertEqual([tool["name"] for tool in request["tools"]],["retrieve_business_context"])
-            self.assertIn('"id":"get_payroll_advance_recovery_summary"',request["messages"][1]["content"])
+        self.assertIn('"id":"get_payroll_advance_recovery_summary"',provider.requests[0]["messages"][1]["content"])
         turn=TurnAudit.objects.get(pk=result["request_id"])
         self.assertEqual(turn.events.filter(event_type="batch_started").count(),1)
         self.assertEqual(turn.status,"completed")

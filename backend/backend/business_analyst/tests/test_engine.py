@@ -41,9 +41,11 @@ class EngineTests(DatabaseFixture):
         self.assertEqual(result.sources[0]["document_id"], DOC)
         self.assertEqual(result.sources[0]["kind"], "document")
         self.assertIn("not verified cash", result.content)
+        self.assertIn("Business Capability Map", provider.requests[0]["messages"][1]["content"])
+        self.assertIn(DOC, provider.requests[0]["messages"][1]["content"])
+        self.assertEqual(provider.requests[1]["messages"][:2], [
+            provider.requests[0]["messages"][0], provider.requests[0]["messages"][-1]])
         for request in provider.requests:
-            self.assertIn("Business Capability Map", request["messages"][1]["content"])
-            self.assertIn(DOC, request["messages"][1]["content"])
             self.assertEqual([tool["name"] for tool in request["tools"]], ["retrieve_business_context"])
             self.assertNotIn("search_documentation", json.dumps(request["tools"]))
 
@@ -147,5 +149,6 @@ class EngineTests(DatabaseFixture):
             user=self.admin, question="Explain dashboard sales", principal=principal_for(self.admin), request_id="transport-test")
         self.assertEqual(result.sources[0]["document_id"], DOC)
         self.assertEqual(len(payloads), 2)
-        self.assertTrue(all(DOC in body["messages"][1]["content"] for body in payloads))
+        self.assertIn(DOC, payloads[0]["messages"][1]["content"])
+        self.assertEqual(payloads[1]["messages"][1], payloads[0]["messages"][-1])
         self.assertNotIn("test-only-provider-key", json.dumps(payloads))

@@ -10,12 +10,23 @@ isolation details.
 
 ## Execution
 
-Every model request includes a compact Business Capability Map derived from the
-compact Admin pack catalog and the authoritative backend registry. The model
+The initial model request includes the complete visible Business Capability Map
+derived from the Admin pack catalog and the authoritative backend registry. The model
 selects known document IDs and registered tools in one `retrieve_business_context`
 call. The executor fetches exact documents and dispatches validated tools; the
-second model call interprets these results. No search/discovery call is needed.
+second model call interprets these results. After a successful first batch without
+paginated record results, synthesis omits the server-injected map message. It keeps the system
+rules/date context, question/history, assistant tool calls and complete tool results
+with documents, provenance and evidence IDs. Selected tool metadata is retained
+verbatim so return/date/scope semantics and pagination parameter contracts survive.
+Automatic tool choice remains available.
+The full map is retained for paginated record results, failed/partial retrieval,
+additional retrieval rounds and JSON/citation repair. Each follow-up turn starts
+with a fresh complete map.
+No search/discovery call is needed; this context change adds no model requests.
 Additional retrieval is bounded to three rounds and five model requests by default.
+See the [Stage 1 pipeline audit](../../../docs/ai_knowledge/business_analyst_stage1_pipeline_report.md)
+for wire measurements, cache tradeoffs and validation limitations.
 The production registry contains 139 read-only tools: 13 [Contractors tools](CONTRACTORS.md),
 five [Expenses tools](EXPENSES.md) in Finance, 30
 [Inventory/Procurement tools](INVENTORY_PROCUREMENT.md), 29

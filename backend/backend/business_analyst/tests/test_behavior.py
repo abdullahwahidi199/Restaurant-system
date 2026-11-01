@@ -86,10 +86,12 @@ class BehaviorTests(DatabaseFixture):
                 expected_map = self.documents.capability_map(
                     principal_for(self.admin),
                     production_registry(self.documents))
+                supplied = json.loads(provider.requests[0]["messages"][1]["content"].split("\n", 1)[1])
+                self.assertEqual(supplied, expected_map)
+                self.assertEqual(sum(len(d["documents"]) for d in supplied["domains"]), 78)
+                self.assertFalse(any(m.get("content", "").startswith("Business Capability Map")
+                                     for m in provider.requests[1]["messages"] if isinstance(m.get("content"), str)))
                 for request in provider.requests:
-                    supplied = json.loads(request["messages"][1]["content"].split("\n", 1)[1])
-                    self.assertEqual(supplied, expected_map)
-                    self.assertEqual(sum(len(d["documents"]) for d in supplied["domains"]), 78)
                     self.assertEqual([tool["name"] for tool in request["tools"]], ["retrieve_business_context"])
                 row = self.observe(domain, provider, response)
                 self.assertEqual((row["model_requests"], row["batches"], row["operations"]), (2, 1, len(identities)))

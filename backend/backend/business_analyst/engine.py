@@ -39,6 +39,7 @@ class Engine:
             {"role": "user", "content": question},
         ]
         evidence, retrieval_rounds, repair_count = {}, 0, 0
+        selection_required = True
         seen_call_ids = set()
         for number in range(1, self.limits.model_requests + 1):
             if principal_for(user).binding != principal.binding:
@@ -46,16 +47,33 @@ class Engine:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise AssistantError("turn_timeout", "The Business Analyst turn timed out.", 504)
-            if len(json_bytes(messages)) > self.limits.context_bytes:
+            # Keep the complete selection transcript locally. A successful first
+            # batch normally needs synthesis next, not another copy of the map.
+            # Slice by position, never by user-controlled message contents.
+            if selection_required:
+                request_messages = messages
+            else:
+                selected_ids = {source["tool_id"] for source in evidence.values() if source["kind"] == "tool"}
+                selected_tools = [tool for domain in capability_map["domains"] for tool in domain["tools"]
+                                  if tool["id"] in selected_ids]
+                request_messages = [messages[0]]
+                if selected_tools:
+                    # Return/date/scope semantics may live in tool metadata.
+                    # Preserve selected contracts verbatim, including parameters
+                    # needed to paginate or repeat a selected tool safely.
+                    request_messages.append({"role": "user", "content": "Selected Business Tool Metadata (selection metadata):\n"
+                                             + json_bytes(selected_tools).decode("utf-8")})
+                request_messages.extend(messages[2:])
+            if len(json_bytes(request_messages)) > self.limits.context_bytes:
                 raise AssistantError("context_limit", "The question and evidence exceed the context limit. Request fewer documents.", 422)
             self.audit("model_started", {"number": number, "configuration": configuration.public()})
             trace = current()
-            contract = {"messages": messages, "tools": [BATCH_DEFINITION], "tool_choice": "auto",
+            contract = {"messages": request_messages, "tools": [BATCH_DEFINITION], "tool_choice": "auto",
                         "model": configuration.model, **configuration.public()}
             if trace:
                 trace.begin_model(number, contract)
             try:
-                completion = self.provider.complete(messages=messages, tools=[BATCH_DEFINITION],
+                completion = self.provider.complete(messages=request_messages, tools=[BATCH_DEFINITION],
                                                     tool_choice="auto", limits=self.limits,
                                                     timeout=min(remaining, self.limits.provider_timeout),
                                                     request_id=request_id, configuration=configuration)
@@ -73,6 +91,7 @@ class Engine:
                 if retrieval_rounds >= self.limits.retrieval_rounds or len(completion.tool_calls) > 4:
                     raise AssistantError("retrieval_limit", "The retrieval limit was reached. Narrow the question.", 422)
                 retrieval_rounds += 1
+                selection_required = retrieval_rounds > 1 or bool(repair_count)
                 messages.append(completion.message(include_reasoning=configuration.thinking))
                 for call in completion.tool_calls:
                     if call.id in seen_call_ids:
@@ -99,6 +118,15 @@ class Engine:
                     for item in result["results"]:
                         if item["ok"]:
                             evidence[item["evidence_id"]] = self._source(item)
+                    if result.get("error") or any(not item["ok"] for item in result["results"]):
+                        selection_required = True
+                    # A record list may be resolving a name/ID before a different
+                    # detail or summary tool is selected. Keep all contracts for
+                    # that continuation, even when the listing itself succeeded.
+                    if any(item["ok"] and item["kind"] == "tool" and isinstance(item["data"]["output"], dict)
+                           and "pagination" in item["data"]["output"]
+                           for item in result["results"]):
+                        selection_required = True
                     self.audit("retrieval_finished", {"call_id": call.id, "results": len(result["results"]),
                                "error_code": result.get("error", {}).get("code")})
                     if trace:
@@ -114,6 +142,7 @@ class Engine:
             except (ValueError, TypeError, KeyError, RecursionError):
                 self.audit("answer_rejected", {"code": "INVALID_EVIDENCE_OR_FORMAT"})
                 repair_count += 1
+                selection_required = True
                 if repair_count > 1:
                     raise AssistantError("unsupported_answer", "The model could not produce a supported answer.", 422) from None
                 # Do not replay unsupported prose as accepted assistant context.

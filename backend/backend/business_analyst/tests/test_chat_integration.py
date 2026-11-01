@@ -53,8 +53,11 @@ class ChatIntegrationTests(DatabaseFixture):
                         self.assertEqual(payload["model"], model)
                         self.assertEqual(payload["thinking"], {"type": "disabled" if effort == "none" else "enabled"})
                         self.assertEqual(payload.get("reasoning_effort"), None if effort == "none" else effort)
-                        supplied = json.loads(payload["messages"][1]["content"].split("\n", 1)[1])
-                        self.assertEqual(supplied, self.documents.map)
+                        if len(requests) == 1:
+                            supplied = json.loads(payload["messages"][1]["content"].split("\n", 1)[1])
+                            self.assertEqual(supplied, self.documents.map)
+                        else:
+                            self.assertEqual(payload["messages"][1]["content"], "Explain expense conversion.")
                         message = {"role": "assistant"}
                         if effort != "none":
                             message["reasoning_content"] = "Synthetic private reasoning; never returned to the UI."
