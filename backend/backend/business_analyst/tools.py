@@ -12,6 +12,9 @@ from inventory.selectors import (
     InventoryQueries, InventoryQueryError, authorize_inventory, inventory_operation_views,
     json_values,
 )
+from menu.selectors import MenuQueries, MenuQueryError, menu_operation_views, menu_json_values
+from reports.selectors import MenuSalesQueries
+from orders.selectors import OrdersQueries, OrdersQueryError, orders_operation_views
 from .context import principal_for
 from .errors import OperationError
 from .registry import ToolDefinition
@@ -41,7 +44,7 @@ def operation_views(tool_id):
         "list_expense_history": (e.ExpenseHistoryApiView,),
         "get_expense_summary": (e.expensesApi.cls,),
         "get_expense_history_summary": (e.ExpenseHistoryApiView,),
-    }.get(tool_id, ()) or inventory_operation_views(tool_id)
+    }.get(tool_id, ()) or inventory_operation_views(tool_id) or menu_operation_views(tool_id) or orders_operation_views(tool_id)
 
 
 def authorize_tool(tool_id, context, parameters):
@@ -83,7 +86,7 @@ def business_tool(handler):
             raise OperationError("PERMISSION_DENIED")
         try:
             return handler(context, parameters)
-        except (ContractorQueryError, ExpenseQueryError, InventoryQueryError) as exc:
+        except (ContractorQueryError, ExpenseQueryError, InventoryQueryError, MenuQueryError, OrdersQueryError) as exc:
             raise OperationError(exc.code) from None
     return checked
 
@@ -104,6 +107,21 @@ def can_read_business_document(principal, document_id):
         "admin_contractors_payables": "get_service_invoices_summary",
         "admin_finance_expenses": "list_expenses",
         "admin_finance_expense_detail_history": "list_expense_history",
+        "admin_restaurant_menu": "list_menu_items",
+        "admin_restaurant_kitchen_stations": "list_kitchen_stations",
+        "admin_operations_daily_productions": "list_production_batches",
+        "admin_operations_production_movements": "list_production_batches",
+        "admin_administration_feedbacks": "list_customer_reviews",
+        "admin_reports_menu_scope_cards": "get_menu_sales_summary",
+        "admin_reports_menu_tables_charts_export": "get_menu_sales_summary",
+        "admin_operations_shared_interpretation": "list_orders",
+        "admin_operations_orders": "list_orders",
+        "admin_operations_tables": "list_tables",
+        "admin_operations_reservations": "list_reservations",
+        "admin_operations_discount_requests": "list_discount_requests",
+        "admin_operations_discount_cards": "list_discount_cards",
+        "admin_reports_orders_cards": "get_order_sales_summary",
+        "admin_reports_orders_charts_tables": "get_orders_summary",
     }
     tool_id = policy.get(document_id)
     if document_id.startswith("admin_inventory_"):
@@ -1095,8 +1113,532 @@ def inventory_procurement_definitions():
     return tuple(specs)
 
 
+# Menu, kitchen, production, feedback and sales remain in the authoritative file.
+# All data access and aggregation live in menu.selectors/reports.selectors.
+def mp_nullable(schema):
+    return {**schema, "type": [schema["type"], "null"]}
+
+
+MP_REF = obj({"id": INTEGER, "name": TEXT, "name_dari": OPTIONAL_TEXT, "name_pashto": OPTIONAL_TEXT})
+MP_PRODUCT_REF = obj({**MP_REF["properties"], "product_type": choice(["dish", "platter"], "Independently sold product type.")})
+MP_PRODUCT = obj({**MP_PRODUCT_REF["properties"], "description": OPTIONAL_TEXT,
+    "description_dari": OPTIONAL_TEXT, "description_pashto": OPTIONAL_TEXT, "price": DECIMAL,
+    "category": mp_nullable(MP_REF), "assigned_station": mp_nullable(MP_REF), "effective_station": mp_nullable(MP_REF),
+    "uses_fallback_routing": BOOLEAN, "routing_warning": OPTIONAL_TEXT, "manual_available": BOOLEAN,
+    "stock_available": BOOLEAN, "selling_available": BOOLEAN, "availability_reason": TEXT,
+    "uses_daily_production": BOOLEAN, "prepared_remaining": OPTIONAL_ID, "component_count": INTEGER,
+    "configuration_scope": TEXT, "display_order": INTEGER, "warnings": array(TEXT)})
+MP_RECIPE = obj({"id": INTEGER, "menu_item": MP_REF, "ingredient": MP_REF, "unit": TEXT,
+    "quantity_required": DECIMAL, "current_unit_cost": NULL_DECIMAL, "estimated_cost_contribution": NULL_DECIMAL,
+    "current_quantity_available": NULL_DECIMAL, "one_portion_shortage": NULL_DECIMAL, "cost_information_accessible": BOOLEAN})
+MP_COMPONENT = obj({"id": INTEGER, "platter": MP_REF, "menu_item": MP_REF, "quantity": DECIMAL,
+    "dish_selling_price": DECIMAL, "estimated_cost_contribution": NULL_DECIMAL, "cost_complete": BOOLEAN})
+MP_COST = obj({"selling_price": DECIMAL, "estimated_unit_cost": NULL_DECIMAL, "estimated_unit_profit": NULL_DECIMAL,
+    "estimated_margin_percent": NULL_DECIMAL, "cost_complete": BOOLEAN, "warnings": array(TEXT)})
+MP_COST_ITEM = obj({"product": MP_PRODUCT_REF, "cost": MP_COST})
+MP_PROFILE = obj({"product": MP_PRODUCT, "cost": MP_COST, "recipes_accessible": BOOLEAN,
+    "recipes": paged(MP_RECIPE), "components": paged(MP_COMPONENT), "containing_platters": paged(MP_REF),
+    "ingredient_shortages": paged(MP_RECIPE), "unavailable_components": paged(MP_PRODUCT)})
+MP_COUNTS = obj({key: INTEGER for key in ("dish_count", "platter_count", "product_count", "available_count",
+    "manually_hidden_count", "stock_unavailable_count", "production_sold_out_count", "other_unavailable_count", "production_tracked_dish_count")})
+MP_CATEGORY = obj({**MP_REF["properties"], "description": OPTIONAL_TEXT, "rank": OPTIONAL_ID,
+    "configuration_scope": TEXT, "dish_count": INTEGER, "platter_count": INTEGER, "product_count": INTEGER,
+    "available_count": INTEGER, "manually_hidden_count": INTEGER})
+MP_CATEGORY_GROUP = obj({"category": mp_nullable(MP_REF), "counts": MP_COUNTS,
+    "minimum_price": NULL_DECIMAL, "maximum_price": NULL_DECIMAL, "costs_accessible": BOOLEAN,
+    "complete_cost_count": OPTIONAL_ID, "incomplete_cost_count": OPTIONAL_ID,
+    "highest_estimated_unit_profit": mp_nullable(MP_COST_ITEM), "lowest_estimated_unit_profit": mp_nullable(MP_COST_ITEM),
+    "highest_price_product": mp_nullable(MP_PRODUCT_REF), "lowest_price_product": mp_nullable(MP_PRODUCT_REF),
+    "highest_estimated_margin_product": mp_nullable(MP_COST_ITEM), "lowest_estimated_margin_product": mp_nullable(MP_COST_ITEM)})
+MP_STATION = obj({**MP_REF["properties"], "description": OPTIONAL_TEXT, "is_default": BOOLEAN,
+    "is_active": BOOLEAN, "configuration_scope": TEXT, "assigned_dish_count": INTEGER,
+    "assigned_platter_count": INTEGER, "effective_product_count": INTEGER, "fallback_product_count": INTEGER})
+MP_PRODUCTION = obj({"menu_item": MP_REF, "production_id": OPTIONAL_ID, "quantity_produced": OPTIONAL_ID,
+    "quantity_remaining": OPTIONAL_ID, "net_prepared_consumption": OPTIONAL_ID, "status": TEXT,
+    "created_at": OPTIONAL_TEXT, "updated_at": OPTIONAL_TEXT, "notes": OPTIONAL_TEXT,
+    "created_by": mp_nullable(obj({"id": INTEGER, "name": TEXT}))})
+MP_PROFILE["properties"].update({"production_accessible": BOOLEAN, "current_production": mp_nullable(MP_PRODUCTION)})
+MP_PROFILE["required"].extend(["production_accessible", "current_production"])
+MP_REVIEW = obj({"id": INTEGER, "rating": INTEGER, "comment": OPTIONAL_TEXT, "responded": BOOLEAN,
+    "response": OPTIONAL_TEXT, "created_at": TEXT, "responded_at": OPTIONAL_TEXT,
+    "menu_item": mp_nullable(MP_REF), "delivery_id": OPTIONAL_ID, "target_type": TEXT})
+MP_SALES_ROW = obj({"product": MP_PRODUCT_REF, "current_category": mp_nullable(MP_REF),
+    "current_catalogue_price": NULL_DECIMAL, "units_sold": INTEGER, "qualifying_order_count": INTEGER,
+    "gross_sales": AMOUNT, "attributed_discount": AMOUNT, "net_revenue": AMOUNT,
+    "average_realized_price": AMOUNT, "cancelled_units": INTEGER, "revenue_share_percent": AMOUNT})
+MP_SALES_METRICS = obj({"distinct_selling_products": INTEGER, "matched_product_count": INTEGER,
+    "units_sold": INTEGER, "qualifying_order_count": INTEGER, "gross_sales": AMOUNT, "attributed_discount": AMOUNT,
+    "net_revenue": AMOUNT, "average_realized_price": AMOUNT, "average_revenue_per_selling_product": AMOUNT, "cancelled_units": INTEGER})
+MP_SALES_QUALITY = obj({"legacy_current_price_fallback_line_count": INTEGER, "legacy_current_price_fallback_units": INTEGER,
+    "invalid_percentage_line_count": INTEGER, "malformed_target_line_count_excluded_in_period": INTEGER,
+    "inaccessible_target_line_count_excluded_in_period": INTEGER, "retained_line_scope_complete": BOOLEAN})
+MP_SALES_CATEGORY = obj({"current_category": mp_nullable(MP_REF), "totals": MP_SALES_METRICS,
+    "revenue_share_percent": AMOUNT, "top_products": array(MP_SALES_ROW), "bottom_products": array(MP_SALES_ROW)})
+MP_TREND_ROW = obj({"period": TEXT, "units_sold": INTEGER, "gross_sales": AMOUNT, "attributed_discount": AMOUNT, "net_revenue": AMOUNT})
+MP_SALES_TREND = obj({"group_by": TEXT, **paged(MP_TREND_ROW)["properties"],
+    "rounding_reconciliation_difference": obj({"gross_sales": AMOUNT, "attributed_discount": AMOUNT, "net_revenue": AMOUNT})})
+MP_SALES_SUMMARY = {"totals": MP_SALES_METRICS, "data_quality": MP_SALES_QUALITY,
+    "top_products": array(MP_SALES_ROW), "bottom_products": array(MP_SALES_ROW),
+    "by_product_type": array(obj({"product_type": TEXT, "totals": MP_SALES_METRICS})),
+    "categories": paged(MP_SALES_CATEGORY), "trends": MP_SALES_TREND}
+MP_PAGING = {"page": {"type": "integer", "minimum": 1, "maximum": 10000, "default": 1},
+    "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10}}
+MP_CHILD_PAGES = {key: {"type": "integer", "minimum": 1, "maximum": 10000} for key in
+    ("recipes_page", "components_page", "platters_page", "problems_page")}
+MP_DISH = {"menu_item_id": identifier("Dish ID; never a platter ID."), "menu_item_name": {**SEARCH, "description": "Dish name in English, Dari or Pashto; details require an unambiguous name."}}
+MP_PLATTER = {"platter_id": identifier("Platter ID; never a dish ID."), "platter_name": {**SEARCH, "description": "Platter name in English, Dari or Pashto; details require an unambiguous name."}}
+MP_CATEGORY_FILTER = {"category_id": identifier("Authorized current category ID."), "category_name": SEARCH}
+MP_STATION_FILTER = {"station_id": identifier("Assigned station ID; effective fallback routing is returned separately."), "station_name": SEARCH}
+MP_PRODUCT_FILTER = {"product_id": identifier("Product ID; specify product_type to distinguish overlapping dish/platter IDs."), "product_name": SEARCH}
+MP_TYPE = {"product_type": choice(["dish", "platter"], "Independently sold product, not expanded components.")}
+MP_FILTERS = {**MP_PRODUCT_FILTER, **MP_CATEGORY_FILTER, **MP_STATION_FILTER, **MP_TYPE, "search": SEARCH,
+    "manual_available": BOOLEAN, "stock_available": BOOLEAN, "selling_available": BOOLEAN,
+    "price_min": {"type": "string", "pattern": r"^\d+(?:\.\d{1,5})?$"},
+    "price_max": {"type": "string", "pattern": r"^\d+(?:\.\d{1,5})?$"}}
+MP_PRODUCT_SORT = choice(["name", "-name", "id", "-id", "price", "-price"], "Stable current catalogue ordering, not sales ranking.")
+MP_PRODUCTS = {"products": {"type": "array", "minItems": 1, "maxItems": 5,
+    "items": obj({**MP_TYPE, **MP_PRODUCT_FILTER}, required=["product_type"]),
+    "description": "At most five products. Each needs product_type and product_id or an unambiguous product_name."}}
+MP_REVIEW_FILTERS = {**MP_DISH, **IP_DATES, "review_id": identifier("Authorized review ID."),
+    "delivery_id": identifier("Linked order ID in the active branch; does not imply successful delivery."),
+    "rating": {"type": "integer", "minimum": 1, "maximum": 5}, "responded": BOOLEAN,
+    "target_type": choice(["dish", "order", "both", "general"], "Actual review links; there is no direct platter review target.")}
+MP_SALES_FILTERS = {**MP_PRODUCT_FILTER, **MP_CATEGORY_FILTER, **MP_TYPE, "search": SEARCH, **IP_DATES,
+    "category_ids": {"type": "array", "items": identifier("Authorized category ID."), "minItems": 1, "maxItems": 20, "uniqueItems": True},
+    "include_zero_sales": {"type": "boolean", "default": False},
+    "sort": choice(["name", "-name", "units_sold", "-units_sold", "net_revenue", "-net_revenue",
+        "gross_sales", "-gross_sales", "qualifying_order_count", "-qualifying_order_count", "average_realized_price", "-average_realized_price"], "Sort aggregated selling products; totals always use the full filtered population.")}
+MP_SALES_GROUPING = {"group_by": choice(["day", "week", "month"], "Kabul order-creation periods; weeks start Monday."),
+    "trends_page": {"type": "integer", "minimum": 1, "maximum": 10000},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 5, "default": 3}}
+
+
+def mp_envelope(fields):
+    return obj({"scope": {"const": "trusted_active_branch"},
+        "configuration_scope": {"const": "active_branch_and_restaurant_wide"}, "currency": {"const": "AFN"},
+        "as_of": TEXT, "timezone": {"const": "Asia/Kabul"}, "basis": TEXT,
+        "period": obj({"from": OPTIONAL_TEXT, "to": OPTIONAL_TEXT}), "limitations": array(TEXT), **fields})
+
+
+def _menu_handler(identity, method, argument=None, *, sales=False):
+    """A server-owned dispatch table, never a method or query supplied by the AI."""
+    def handler(context, parameters):
+        context.check_deadline()
+        queries = (MenuSalesQueries if sales else MenuQueries)(principal=context.principal,
+            operation=identity, parameters=parameters)
+        result = getattr(queries, method)(argument) if argument is not None else getattr(queries, method)()
+        context.check_deadline()
+        return menu_json_values(result)
+    handler.__name__ = identity
+    return business_tool(handler)
+
+
+def menu_definitions():
+    menu, station = "admin_restaurant_menu", "admin_restaurant_kitchen_stations"
+    production, feedback = "admin_operations_daily_productions", "admin_administration_feedbacks"
+    sales_docs = ("admin_reports_menu_scope_cards", "admin_reports_menu_tables_charts_export")
+    specs = []
+    def add(identity, method, filters, output, docs, description, returns, *, domain="restaurant", required=(), argument=None, sales=False):
+        specs.append(ToolDefinition(id=identity, description=description, domain=domain,
+            parameters=obj(filters, required=list(required)), output=mp_envelope(output), knowledge_ids=tuple(docs),
+            authorize=partial(authorize_tool, identity), handler=_menu_handler(identity, method, argument, sales=sales), returns=returns))
+    def records(identity, method, filters, record, docs, description, returns, *, domain="restaurant", argument=None, sales=False, extra=None):
+        add(identity, method, {**filters, **MP_PAGING}, {**paged(record)["properties"], **(extra or {})}, docs,
+            description, returns, domain=domain, argument=argument, sales=sales)
+    records("list_menu_categories", "list_categories", {**MP_CATEGORY_FILTER, "search": SEARCH,
+        "rank": {"type": "integer", "minimum": 0}, "sort": choice(["id", "-id", "name", "-name", "rank", "-rank"], "Catalogue category ordering.")}, MP_CATEGORY, [menu],
+        "List authorized shared/branch categories with multilingual names, rank and complete current dish/platter counts; not sales.",
+        "Paginated category configuration with multilingual names, description/rank, shared/branch scope and full associated dish/platter/available/hidden counts.")
+    add("get_menu_category_details", "category_details", {**MP_CATEGORY_FILTER, **MP_PAGING},
+        {"category": MP_CATEGORY, "products": paged(MP_PRODUCT)}, [menu],
+        "One category by ID or unambiguous multilingual name; child products are paginated.",
+        "Category identity, description/rank, complete dish/platter and availability totals, plus a bounded page of current child products and routing/prices.")
+    records("list_menu_items", "list_products", {**MP_FILTERS, **MP_DISH, **IP_INGREDIENT,
+        "uses_daily_production": BOOLEAN, "has_recipe": BOOLEAN, "sort": MP_PRODUCT_SORT}, MP_PRODUCT, [menu],
+        "List dishes only; current price, category/station and effective selling/stock/manual/production availability. Recipe filters require recipe access.",
+        "Paginated ordinary dishes with multilingual descriptions, current price, category, assigned/effective station, availability flags/reason and current prepared portions; no platters.", argument="dish")
+    for identity in ("get_menu_item_details", "get_menu_item_summary"):
+        add(identity, "profile", {**MP_DISH, **MP_PAGING, **MP_CHILD_PAGES}, {"profile": MP_PROFILE}, [menu, station],
+            "Complete current dish profile by ID or unambiguous name; get_menu_item_summary is the primary full-profile tool, not a sales report.",
+            "Dish configuration/routing, availability/prepared portions, independently authorized current batch metadata, recipe/shortages, estimated cost/profit/margin and containing platters; child pages are bounded and unauthorized fields withheld.", argument="dish")
+    records("list_platters", "list_products", {**MP_FILTERS, **MP_PLATTER, "sort": MP_PRODUCT_SORT}, MP_PRODUCT, [menu],
+        "List independently sellable platters with their own price, category/station, availability and component count.",
+        "Paginated platter catalogue records with multilingual descriptions, current own selling price/station, stored effective availability and component dish count; components are not separate sales.", argument="platter")
+    for identity in ("get_platter_details", "get_platter_summary"):
+        add(identity, "profile", {**MP_PLATTER, **MP_PAGING, **MP_CHILD_PAGES}, {"profile": MP_PROFILE}, [menu, station],
+            "Complete current platter profile by ID or unambiguous name, including fractional component quantities and current estimates.",
+            "Own platter price/routing, exact component quantities, estimated cost/profit/margin, current availability and unavailable components; bounded child pages and explicit costing limitations.", argument="platter")
+    records("list_menu_item_recipes", "list_recipes", {**MP_DISH, **IP_INGREDIENT, **MP_CATEGORY_FILTER}, MP_RECIPE, [menu, "admin_inventory_ingredients"],
+        "Current per-portion MenuItemIngredient relationships; supports reverse ingredient lookup, not actual consumption.",
+        "Paginated dish/ingredient recipe references, stock unit and exact requirement; authorized effective current unit cost, contribution, quantity and one-portion shortage; no activity history.")
+    records("list_platter_components", "list_components", {**MP_PLATTER, **MP_DISH}, MP_COMPONENT, [menu],
+        "Current PlatterItem relationships, including fractional quantities; reverse lookup of platters containing a dish.",
+        "Paginated platter/component dish references, exact fractional quantities and dish selling price; authorized estimated component cost and completeness; no inferred component sales.")
+    station_filters = {**MP_STATION_FILTER, "search": SEARCH, "is_active": BOOLEAN, "is_default": BOOLEAN,
+        "sort": choice(["id", "-id", "name", "-name"], "Stable station configuration ordering.")}
+    records("list_kitchen_stations", "list_stations", station_filters, MP_STATION, [station],
+        "Configured branch/shared stations and assigned dish/platter counts; active/default are configuration, not workload.",
+        "Paginated multilingual station configuration/status, shared/branch scope, assigned dish/platter counts and effective/fallback product counts; not preparation activity.")
+    add("get_kitchen_station_details", "station_details", {**MP_STATION_FILTER, **MP_PAGING,
+        "routed_page": {"type": "integer", "minimum": 1, "maximum": 10000}},
+        {"station": MP_STATION, "assigned_products": paged(MP_PRODUCT), "effectively_routed_products": paged(MP_PRODUCT), "staff_assignments_included": BOOLEAN,
+         "current_user_assignment_filter": obj({"mode": TEXT, "matches_this_station": BOOLEAN})}, [station],
+        "One station by ID/unambiguous name; uses actual branch-first/default routing and bounded assigned/effective products.",
+        "Full station configuration, assigned/effective/fallback counts, paginated products and the current user's assignment filter; actual active branch default precedes shared default; no full staff roster.")
+    for identity, method, docs, description, returns in (
+        ("get_menu_availability", "availability", [menu, production], "Check up to five selected dishes/platters using current application availability; no arbitrary-quantity guarantee.",
+         "Selected current product profiles with manual/stock/prepared flags, availability reasons, authorized shortages and component problems; stored flags are not rewritten or promised for multiplied order quantities."),
+        ("get_menu_cost_estimates", "cost_estimates", [menu], "Current recipe/component estimates for up to five selected dishes/platters; costs are not realized financial profit.",
+         "Current selling price, recipe/component cost, estimated unit profit/margin and paginated breakdowns; completeness/access warnings; excludes labour, overhead, discounts and historical costs."),
+    ):
+        add(identity, method, {**MP_PRODUCTS, **MP_PAGING, **MP_CHILD_PAGES}, {"results": array(MP_PROFILE)}, docs,
+            description, returns, required=["products"])
+    add("get_menu_catalog_summary", "catalog_summary", {**MP_FILTERS, **MP_PAGING},
+        {"counts": MP_COUNTS, "category_count": INTEGER, "uncategorized_or_inaccessible_category_count": INTEGER,
+         "ui_unfiltered_category_catalogue_counts": MP_COUNTS, "categories": paged(MP_CATEGORY_GROUP), "population": TEXT}, [menu],
+        "Complete current catalogue snapshot; distinguish all authorized products from the UI's unfiltered category-only catalogue counts.",
+        "Full filtered dish/platter/availability/production counts including uncategorized products, separate unfiltered UI category-catalogue counts and paginated category groups; never sales counts.")
+    add("get_menu_category_summary", "category_summary", {**MP_CATEGORY_FILTER, **MP_PAGING},
+        {"counts": MP_COUNTS, "categories": paged(MP_CATEGORY_GROUP)}, [menu],
+        "Current one/all category profiles: product counts, availability, prices and authorized cost/margin extremes; no date filters.",
+        "Complete filtered category catalogue counts, price ranges and high/low price products, accessible complete/incomplete costing counts and highest/lowest estimated unit-profit and margin products; group pages do not limit totals.")
+    add("get_kitchen_station_summary", "station_summary", {**station_filters, **MP_PAGING},
+        {"station_count": INTEGER, "active_count": INTEGER, "inactive_count": INTEGER, "default_count": INTEGER,
+         "custom_count": INTEGER, "fallback_product_count": INTEGER, "unresolved_routing_count": INTEGER, "stations": paged(MP_STATION)}, [station],
+        "Current configured stations, assigned products and effective fallback routing; no inferred preparation speed or workload.",
+        "Full station active/inactive/default/custom counts and paginated per-station assigned/effective dish/platter data; catalogue fallback and unresolved routing counts are configuration warnings.")
+    add("get_menu_availability_summary", "availability_summary", {**MP_FILTERS, **MP_PAGING},
+        {"counts": MP_COUNTS, "categories": paged(MP_CATEGORY_GROUP), "by_product_type": array(obj({"product_type": TEXT, "counts": MP_COUNTS}))}, [menu, production],
+        "Current availability totals with non-overlapping manual/production/stock/other reason precedence, not historical stock or sales.",
+        "Full current filtered available/hidden/stock-unavailable/production-sold-out/other counts, split dishes/platters and paginated categories; no double-counting reason categories.")
+    add("get_menu_cost_summary", "cost_summary", {**MP_FILTERS, **MP_PAGING,
+        "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5}},
+        {"product_count": INTEGER, "complete_cost_count": INTEGER, "incomplete_cost_count": INTEGER,
+         "minimum_selling_price": NULL_DECIMAL, "maximum_selling_price": NULL_DECIMAL, "average_complete_unit_cost": NULL_DECIMAL,
+         "minimum_complete_unit_cost": NULL_DECIMAL, "maximum_complete_unit_cost": NULL_DECIMAL,
+         "highest_unit_profit": array(MP_COST_ITEM), "lowest_unit_profit": array(MP_COST_ITEM),
+         "highest_margin_percent": array(MP_COST_ITEM), "lowest_margin_percent": array(MP_COST_ITEM), "incomplete_products": paged(MP_COST_ITEM)}, [menu],
+        "Rank complete current recipe/component estimates by unit profit or margin; incomplete recipes are flagged and excluded from rankings.",
+        "Full filtered complete/incomplete costing counts and price/cost ranges; separate highest/lowest unit-profit and percentage-margin rankings, plus incomplete-product pages; no summed business profit.")
+    coverage_row = obj({"menu_item": MP_REF, "ingredient_count": INTEGER, "has_recipe": BOOLEAN,
+        "accessible_ingredient_count": INTEGER, "recipe_references_complete": BOOLEAN,
+        "uses_daily_production": BOOLEAN, "cost_complete": {"type": ["boolean", "null"]}})
+    add("get_recipe_coverage_summary", "recipe_coverage", {**MP_DISH, **MP_CATEGORY_FILTER, **MP_STATION_FILTER,
+        "uses_daily_production": BOOLEAN, "has_recipe": BOOLEAN, **MP_PAGING},
+        {"dish_count": INTEGER, "with_recipe_count": INTEGER, "without_recipe_count": INTEGER,
+         "production_tracked_without_recipe_count": INTEGER, "distinct_configured_ingredient_count": INTEGER,
+         "dishes_with_inaccessible_recipe_references": INTEGER,
+         "incomplete_cost_count": OPTIONAL_ID, "dishes": paged(coverage_row)}, [menu, "admin_inventory_ingredients"],
+        "Current recipe configuration coverage, missing recipes and production-tracked dishes without recipes; not consumption.",
+        "Complete dish/recipe coverage counts, distinct configured ingredients, production-tracked missing recipes, accessible incomplete-cost counts and paginated per-dish ingredient coverage.")
+    production_filters = {**MP_DISH, **MP_CATEGORY_FILTER,
+        "production_status": choice(["remaining", "sold_out", "no_batch"], "Current batch state, not a historical day.")}
+    records("list_production_batches", "production_list", production_filters, MP_PRODUCTION, [production],
+        "Current branch production state per tracked dish, including optional explicit no-batch rows; no historical date filters.",
+        "Paginated tracked dishes with current batch ID or no batch, produced/remaining/net-consumed portions, status, timestamps and notes; creator identity requires independent staff-read access.", domain="operations")
+    add("get_production_details", "production_details", {**MP_DISH, "production_id": identifier("Current authorized production batch ID; alternatively use a dish ID/name.")},
+        {"production": MP_PRODUCTION}, [production],
+        "One current batch by ID or unambiguous dish; explicit no-batch or not-tracked state, not a permanent daily ledger.",
+        "Current dish/batch quantities, remaining and net prepared consumption, sold-out/no-batch/not-tracked status, timestamps/notes and authorized actor; quantities do not prove paid sales or waste.", domain="operations")
+    add("get_production_summary", "production_summary", {**production_filters, **MP_PAGING},
+        {"tracked_dish_count": INTEGER, "with_positive_balance_count": INTEGER, "sold_out_count": INTEGER,
+         "without_batch_count": INTEGER, "needing_production_count": INTEGER, "recorded_produced_portions": INTEGER,
+         "recorded_remaining_portions": INTEGER, "net_prepared_consumption": INTEGER, "dishes": paged(MP_PRODUCTION)}, [production],
+        "Full current prepared-production totals across tracked dishes; no midnight reset and no historical sales reconstruction.",
+        "Full tracked/positive/sold-out/no-batch/needing-production counts, produced and remaining portions, net prepared consumption and paginated dishes; counts cover all filtered rows.", domain="operations")
+    records("list_customer_reviews", "review_list", {**MP_REVIEW_FILTERS,
+        "sort": choice(["id", "-id", "rating", "-rating", "created_at", "-created_at"], "Review creation/rating ordering.")}, MP_REVIEW, [feedback],
+        "Authorized review opinions by dish/order/general links, rating, response and inclusive Kabul creation dates; no customer identity/contact information.",
+        "Paginated review IDs, ratings, comments, response text/status/timestamps and actual dish/order/general/both targets; customer names, account IDs, phone and addresses are omitted.", domain="administration")
+    review_group = obj({"menu_item": MP_REF, "review_count": INTEGER, "average_rating": DECIMAL})
+    review_trend = obj({"period": TEXT, "review_count": INTEGER, "average_rating": DECIMAL})
+    add("get_customer_reviews_summary", "review_summary", {**MP_REVIEW_FILTERS, **MP_PAGING,
+        "group_by": choice(["day", "month"], "Review creation periods in Kabul, not response dates."),
+        "trends_page": {"type": "integer", "minimum": 1, "maximum": 10000}},
+        {"review_count": INTEGER, "average_rating": NULL_DECIMAL, "rating_distribution": array(obj({"rating": INTEGER, "count": INTEGER})),
+         "responded_count": INTEGER, "unresponded_count": INTEGER, "low_rating_count": INTEGER, "high_rating_count": INTEGER,
+         "target_counts": obj({key: INTEGER for key in ("dish", "order", "both", "general")}),
+         "dishes": paged(review_group), "trends": obj({"group_by": TEXT, **paged(review_trend)["properties"]})}, [feedback],
+        "Full authorized review count/average/distribution, response counts and dish/creation-date trends; opinions are not purchases or resolved complaints.",
+        "Complete matching count/average, all five rating buckets, low/high ratings, responded/unresponded and actual target counts, paginated dish averages and Kabul creation trends; no customer identities.", domain="administration")
+    records("list_menu_product_sales", "sales_list", MP_SALES_FILTERS, MP_SALES_ROW, sales_docs,
+        "Actual retained dish/platter sales under the Finance Menu Items definition, by optional inclusive Kabul order-creation dates; default positive-selling products.",
+        "Paginated selling-product units, distinct orders, snapshot-price gross, attributed discount, net revenue, realized average, cancelled units and current category; independent full-population totals and fallback warnings.",
+        domain="finance", sales=True, extra={"totals": MP_SALES_METRICS, "data_quality": MP_SALES_QUALITY})
+    add("get_menu_sales_summary", "sales_summary", {**MP_SALES_FILTERS, **MP_PAGING, **MP_SALES_GROUPING}, MP_SALES_SUMMARY, sales_docs,
+        "Full actual menu sales analytics, rankings, dish/platter comparisons, current-category contributions and Kabul trends; not estimated unit margin.",
+        "Complete filtered units, distinct products/orders, gross/discount/net and averages; top/bottom products, separate dish/platter totals, paginated categories/trends and disclosed legacy-price/rounding limitations.", domain="finance", sales=True)
+    add("get_menu_product_sales_summary", "product_sales_summary", {**MP_SALES_FILTERS, **MP_PAGING, **MP_SALES_GROUPING},
+        {**MP_SALES_SUMMARY, "product": MP_PRODUCT_REF, "current_catalogue_price": DECIMAL}, sales_docs,
+        "One dish/platter's actual sales by product_type and ID/unambiguous name; current price is separate from realized historical price.",
+        "Verified product identity/current catalogue price plus complete units/orders/gross/discount/net, realized average, trends and fallback counts; a valid never-sold product returns zero activity.",
+        domain="finance", sales=True, required=["product_type"])
+    add("get_menu_category_sales_summary", "category_sales_summary", {**MP_SALES_FILTERS, **MP_PAGING, **MP_SALES_GROUPING},
+        {"totals": MP_SALES_METRICS, "data_quality": MP_SALES_QUALITY, "categories": paged(MP_SALES_CATEGORY), "trends": MP_SALES_TREND}, sales_docs,
+        "Actual sales grouped by products' current categories, optionally one/multiple authorized categories; no historical category snapshot exists.",
+        "Full filtered sales totals and paginated current-category distinct products/units/orders/gross/discount/net, contribution percentages and top/bottom products, plus Kabul trends; revenue shares are not profit shares.", domain="finance", sales=True)
+    return tuple(specs)
+
+
+# Orders contracts stay in the single authoritative registry. Query methods are
+# fixed server-owned names, never supplied by model input.
+OS_REF = obj({"id": INTEGER, "label": TEXT})
+OS_ACTOR = mp_nullable(obj({"id": INTEGER, "name": TEXT}))
+OS_PRODUCT = obj({"id": INTEGER, "label": TEXT, "product_type": choice(["dish", "platter"], "Sold product type.")})
+OS_CHARGES = obj({key: DECIMAL for key in ("item_subtotal", "reservation_charge", "delivery_charge", "before_discount",
+    "discount_percent", "calculated_discount", "stored_discount_amount_ignored", "calculated_total")})
+OS_ORDER = obj({"order": OS_REF, "order_type": TEXT, "status": TEXT, "created_at": TEXT, "updated_at": TEXT,
+    "customer_display_name": TEXT, "table": mp_nullable(OS_REF), "reservation": mp_nullable(OS_REF),
+    "created_by": OS_ACTOR, "received_by": OS_ACTOR, "delivery_staff": OS_ACTOR,
+    **{key: INTEGER for key in ("non_cancelled_line_count", "non_cancelled_quantity", "all_line_count", "all_quantity", "legacy_price_fallback_line_count")},
+    "charges": OS_CHARGES, "paid_at": OPTIONAL_TEXT, "bill_printed": BOOLEAN, "preparation_start": OPTIONAL_TEXT,
+    "preparation_end": OPTIONAL_TEXT, "preparation_minutes": NULL_DECIMAL, "displayed_balance_after_reservation_prepayment": DECIMAL})
+OS_LINE = obj({"id": INTEGER, "order": OS_REF, "order_status": TEXT, "product": OS_PRODUCT, "quantity": INTEGER,
+    "price_at_order": NULL_DECIMAL, "effective_unit_price": DECIMAL, "legacy_price_fallback": BOOLEAN, "gross_line_value": DECIMAL,
+    "status": TEXT, "added_by": OS_ACTOR, "cancelled_by": OS_ACTOR,
+    **{key: OPTIONAL_TEXT for key in ("approved_at", "started_at", "ready_at", "cancelled_at")},
+    "station": mp_nullable(OS_REF), "printed_to_kitchen": BOOLEAN, "is_new": BOOLEAN, "description": OPTIONAL_TEXT})
+OS_TOTALS = obj({**{key: INTEGER for key in ("order_count", "successful_order_count", "cancelled_order_count", "non_cancelled_line_count",
+    "non_cancelled_quantity", "all_line_count", "all_quantity", "legacy_price_fallback_line_count", "invalid_discount_percentage_count")},
+    **{key: DECIMAL for key in ("all_status_calculated_value", "successful_order_revenue", "successful_food_revenue", "successful_delivery_revenue",
+    "successful_reservation_revenue", "calculated_discount", "successful_discount", "item_subtotal", "reservation_charge", "delivery_charge")},
+    "average_successful_order_value": NULL_DECIMAL})
+OS_GROUP = obj({"key": TEXT, "reference": OS_ACTOR, "order_count": INTEGER, "percentage": NULL_DECIMAL,
+    "successful_order_count": INTEGER, "cancelled_order_count": INTEGER, "quantity": INTEGER,
+    "all_status_calculated_value": DECIMAL, "successful_order_revenue": DECIMAL, "average_successful_order_value": DECIMAL,
+    "successful_delivery_revenue": DECIMAL, "successful_reservation_revenue": DECIMAL})
+OS_SUMMARY = {"totals": OS_TOTALS, "by_status": paged(OS_GROUP), "by_type": paged(OS_GROUP),
+    "status_type_groups": paged(obj({"status": TEXT, "order_type": TEXT, "order_count": INTEGER, "quantity": INTEGER,
+        "all_status_calculated_value": DECIMAL, "successful_order_revenue": DECIMAL})),
+    "trends": obj({"group_by": TEXT, **paged(obj({"period": TEXT, "order_count": INTEGER, "successful_order_revenue": DECIMAL}))["properties"]}),
+    "excluded_unsafe_order_count_in_period": INTEGER}
+OS_PREPARATION = {"order_count": INTEGER, "valid_duration_count": INTEGER, "missing_duration_count": INTEGER, "invalid_duration_count": INTEGER,
+    "average_minutes": NULL_DECIMAL, "minimum_minutes": NULL_DECIMAL, "maximum_minutes": NULL_DECIMAL,
+    "by_type": array(obj({"order_type": TEXT, "valid_duration_count": INTEGER, "average_minutes": NULL_DECIMAL})),
+    "trends": paged(obj({"period": TEXT, "valid_duration_count": INTEGER, "average_minutes": NULL_DECIMAL})),
+    "fastest": paged(OS_ORDER), "slowest": paged(OS_ORDER)}
+OS_LINE_TOTALS = {"line_count": INTEGER, "quantity": INTEGER, "gross_line_value": DECIMAL}
+OS_PRODUCT_LINES = obj({"product": OS_PRODUCT, **OS_LINE_TOTALS})
+OS_RESERVATION = obj({"reservation": OS_REF, "table": OS_REF, "customer_display_name": TEXT, "reservation_type": TEXT,
+    "status": TEXT, "reservation_date": TEXT, "start_time": OPTIONAL_TEXT, "end_time": OPTIONAL_TEXT,
+    "duration_minutes": INTEGER, "guests": INTEGER, **{key: DECIMAL for key in ("stored_amount", "recorded_prepayment",
+    "dynamic_duration_rate_total", "eligible_order_reservation_charge", "displayed_reservation_balance")}, "created_by": OS_ACTOR, "created_at": TEXT})
+OS_RES_METRICS = {"reservation_count": INTEGER, "booked_guests": INTEGER,
+    **{key: DECIMAL for key in ("stored_amount", "recorded_prepayment", "dynamic_duration_rate_total", "eligible_reservation_charges", "displayed_balances")}}
+OS_RES_GROUP = obj({"key": TEXT, **OS_RES_METRICS})
+OS_RES_SUMMARY = {"totals": obj(OS_RES_METRICS), **{key: paged(OS_RES_GROUP) for key in ("by_status", "by_type", "by_table", "by_date")},
+    "by_start_hour": paged(obj({"hour": OPTIONAL_ID, "reservation_count": INTEGER, "booked_guests": INTEGER})),
+    "table_capacity_groups": paged(obj({"capacity": INTEGER, "reservation_count": INTEGER, "booked_guests": INTEGER})), "linked_order_count": INTEGER,
+    "linked_orders": paged(obj({"order": OS_REF, "reservation": OS_REF, "status": TEXT, "created_at": TEXT,
+        "calculated_order_total": DECIMAL, "included_reservation_charge": DECIMAL}))}
+OS_TABLE = obj({"table": OS_REF, "capacity": INTEGER, "hourly_price": DECIMAL, "allow_free_reservation": BOOLEAN,
+    "stored_status": TEXT, "effective_status": TEXT, "current_order": mp_nullable(OS_ORDER), "current_reservation": mp_nullable(OS_REF),
+    "next_reservation": mp_nullable(OS_REF), "reservation_details_accessible": BOOLEAN, "note": OPTIONAL_TEXT})
+OS_REQUEST = obj({"id": INTEGER, "order": OS_REF, "requested_percent": DECIMAL, "reason": TEXT, "status": TEXT,
+    "requested_by": OS_ACTOR, "reviewed_by": OS_ACTOR, "created_at": TEXT, "decision_at": OPTIONAL_TEXT,
+    **{key: DECIMAL for key in ("current_preview_original", "current_preview_discount", "current_preview_final", "actual_current_order_total")}})
+OS_CARD = obj({"card": OS_REF, "discount_percentage": DECIMAL, "stored_status": TEXT, "valid_from": TEXT, "valid_until": TEXT,
+    "validity_checked_on_utc_date": TEXT, "valid_from_enforced_by_application": BOOLEAN, "past_validity": BOOLEAN, "usage_limit": OPTIONAL_ID,
+    "used_count": INTEGER, "remaining_uses": OPTIONAL_ID, "unlimited_usage": BOOLEAN, "ui_displays_unlimited": BOOLEAN,
+    "usage_exhausted": BOOLEAN, "minimum_order_amount": DECIMAL, "currently_linked_order_count": INTEGER,
+    "configuration_preconditions_pass": BOOLEAN, "eligibility_reasons": array(TEXT), "requires_order_and_exact_registered_phone_check": BOOLEAN})
+
+OS_PAGING = MP_PAGING
+OS_DATES = IP_DATES
+OS_ID = {"type": "integer", "minimum": 1}
+OS_NAME = {"type": "string", "minLength": 1, "maxLength": 120}
+OS_AMOUNT = {"type": "string", "pattern": r"^-?\d+(?:\.\d{1,6})?$"}
+OS_PERCENT = {"type": "string", "pattern": r"^\d+(?:\.\d{1,2})?$"}
+OS_ORDER_REF = {"order_id": OS_ID, "order_number": OS_ID}
+OS_TABLE_REF = {"table_id": OS_ID, "table_name": OS_NAME}
+OS_RES_REF = {"reservation_id": OS_ID, "reservation_number": OS_ID}
+OS_CARD_REF = {"discount_card_id": OS_ID, "discount_card_name": OS_NAME}
+OS_STAFF_FILTERS = {key: value for role in ("created_by", "received_by", "delivery_boy")
+    for key, value in ((role + "_id", OS_ID), (role + "_name", OS_NAME))}
+OS_ORDER_FILTERS = {**OS_ORDER_REF, **OS_DATES, **OS_TABLE_REF, **OS_STAFF_FILTERS,
+    "order_type": choice(["dine-in", "takeaway", "delivery"], "Order type."),
+    "status": choice(["pending", "in_progress", "ready", "completed", "cancelled", "served", "picked_up", "out_for_delivery", "delivered"], "Current order status."),
+    "customer_id": OS_ID, "customer_name": OS_NAME, "customer_phone": OS_NAME, "search": OS_NAME,
+    "reservation_id": OS_ID, "discount_card_id": OS_ID, "station_id": OS_ID, "station_name": OS_NAME,
+    "amount_min": OS_AMOUNT, "amount_max": OS_AMOUNT, "discount_percent_min": OS_PERCENT, "discount_percent_max": OS_PERCENT}
+OS_ORDER_SORT = choice(["id", "-id", "order_number", "-order_number", "created_at", "-created_at", "_value_units", "-_value_units"], "Stable creation/number/current-value ordering.")
+OS_ANALYSIS = {**OS_PAGING, "types_page": OS_ID, "status_types_page": OS_ID, "trends_page": OS_ID,
+    "group_by": choice(["day", "week", "month"], "Kabul creation buckets; Monday weeks.")}
+OS_TRENDS = {key: value for key, value in OS_ANALYSIS.items() if key not in ("types_page", "status_types_page")}
+OS_LINE_FILTERS = {**OS_ORDER_FILTERS, **MP_DISH, **MP_PLATTER, **MP_CATEGORY_FILTER,
+    "order_item_id": OS_ID, "line_status": choice(["pending", "approved", "in_progress", "ready", "cancelled"], "Current line status."),
+    **{key: value for role in ("added_by", "cancelled_by") for key, value in ((role + "_id", OS_ID), (role + "_name", OS_NAME))},
+    "cancelled_date": OS_DATES["date"], "cancelled_date_from": OS_DATES["date_from"], "cancelled_date_to": OS_DATES["date_to"]}
+OS_RES_FILTERS = {**OS_RES_REF, **OS_TABLE_REF, **OS_DATES, "customer_name": OS_NAME, "customer_phone": OS_NAME, "search": OS_NAME,
+    "reservation_status": choice(["reserved", "arrived", "cancelled", "completed", "no_show"], "Current booking status."),
+    "reservation_type": choice(["free", "fee", "prepaid"], "Booking type; prepayment is a separate recorded amount."), "guests_min": OS_ID, "guests_max": OS_ID}
+OS_RES_PAGES = {**OS_PAGING, **{key: OS_ID for key in ("types_page", "tables_page", "trends_page", "hours_page", "capacity_page", "orders_page")}}
+OS_TABLE_FILTERS = {**OS_TABLE_REF, "table_status": choice(["available", "occupied", "unavailable"], "Stored state, before reservation precedence."),
+    "capacity_min": OS_ID, "capacity_max": OS_ID, "hourly_price_min": OS_AMOUNT, "hourly_price_max": OS_AMOUNT}
+OS_REQUEST_FILTERS = {"request_id": OS_ID, **OS_ORDER_REF, **OS_DATES,
+    "request_status": choice(["pending", "approved", "rejected"], "Request status, not current applied order percentage."),
+    "discount_percent_min": OS_PERCENT, "discount_percent_max": OS_PERCENT,
+    **{key: value for role in ("requested_by", "approved_by") for key, value in ((role + "_id", OS_ID), (role + "_name", OS_NAME))}}
+OS_CARD_FILTERS = {**OS_CARD_REF, "card_status": choice(["active", "inactive", "expired"], "Stored card status."),
+    "customer_name": OS_NAME, "customer_phone": OS_NAME, "discount_percent_min": OS_PERCENT, "discount_percent_max": OS_PERCENT,
+    "past_validity": BOOLEAN, "usage_state": choice(["unlimited", "exhausted", "remaining"], "Only a null limit is unlimited; zero is exhausted.")}
+
+
+def os_envelope(fields):
+    return obj({"scope": {"const": "trusted_active_branch"}, "currency": {"const": "AFN"}, "timezone": {"const": "Asia/Kabul"},
+        "as_of": TEXT, "staff_identity_accessible": BOOLEAN, "date_basis": TEXT, "period": obj({"from": OPTIONAL_TEXT, "to": OPTIONAL_TEXT}), "basis": TEXT, "limitations": array(TEXT), **fields})
+
+
+def _orders_handler(identity, method):
+    def handler(context, parameters):
+        context.check_deadline()
+        result = getattr(OrdersQueries(principal=context.principal, operation=identity, parameters=parameters), method)()
+        context.check_deadline()
+        return menu_json_values(result)
+    handler.__name__ = identity
+    return business_tool(handler)
+
+
+def orders_definitions():
+    specs = []
+    order_docs = ["admin_operations_orders", "admin_dashboard_sales_meaning"]
+    report_docs = ["admin_reports_orders_cards", "admin_reports_orders_charts_tables"]
+    reservations = ["admin_operations_reservations"]
+    table_docs = ["admin_operations_tables"]
+    requests = ["admin_operations_discount_requests"]
+    cards = ["admin_operations_discount_cards"]
+    def add(identity, method, inputs, output, docs, description, returns, *, domain="operations", required=()):
+        specs.append(ToolDefinition(id=identity, domain=domain, description=description, parameters=obj(inputs, required=list(required)),
+            output=os_envelope(output), knowledge_ids=tuple(docs), authorize=partial(authorize_tool, identity),
+            handler=_orders_handler(identity, method), returns=returns))
+    for identity, description in (("list_orders", "List orders of any current status; calculated values are not collected revenue."),
+            ("list_active_orders", "List unfinished workflow states; Completed, Delivered and Cancelled are excluded, not every active order is cooking."),
+            ("list_reservation_orders", "Orders currently linked to reservations; order-creation dates, not booking/payment dates."),
+            ("list_discount_card_orders", "Orders currently linked to one card by ID/unambiguous name; not immutable application history.")):
+        inputs = {**OS_ORDER_FILTERS, **OS_PAGING, "sort": OS_ORDER_SORT}
+        if identity == "list_discount_card_orders":
+            inputs.update(OS_CARD_REF)
+        add(identity, "order_list", inputs, paged(OS_ORDER)["properties"], cards if "card" in identity else reservations + order_docs if "reservation" in identity else order_docs,
+            description, "Bounded order rows with type/status, creation time, display name, permitted staff, table/reservation, line counts/quantities, precise charge breakdown, preparation and recorded payment metadata.")
+    add("get_order_details", "order_details", {**OS_ORDER_REF, **OS_PAGING, "items_page": OS_ID, "requests_page": OS_ID},
+        {"order": OS_ORDER, "customer_phone": OPTIONAL_TEXT, "address": TEXT, "note": OPTIONAL_TEXT, "discount_card": mp_nullable(OS_REF),
+         "discount_card_accessible": BOOLEAN, "discount_requests_accessible": BOOLEAN,
+         "items": paged(OS_LINE), "discount_requests": paged(OS_REQUEST)}, order_docs,
+        "Full order by ID/restaurant order number; cancelled lines remain visible, related pages bounded and independently authorized.",
+        "Order profile, customer contact saved on this authorized order (no coordinates/account data), item/fee/reservation/percentage breakdown, metadata and separately paginated lines/authorized requests.")
+    add("get_order_summary", "order_summary", OS_ORDER_REF, {"order": OS_ORDER}, order_docs,
+        "Compact analytical profile of one order by ID/number, without an unbounded item list.",
+        "One complete compact current order profile: non-cancelled quantities, charges/discount, associations, preparation, fulfillment and recorded receiver/payment timestamp; no cash-collection inference.")
+    for identity in ("list_order_items", "list_cancelled_order_items"):
+        add(identity, "line_list", {**OS_LINE_FILTERS, **OS_PAGING,
+            "sort": choice(["id", "-id", "quantity", "-quantity", "cancelled_at", "-cancelled_at"], "Line ordering.")}, paged(OS_LINE)["properties"], order_docs,
+            "Cancelled line records only; parent creation bounds and optional separate cancellation-event bounds; not refunds or waste." if "cancelled" in identity else "Individual dish/platter lines across scoped orders, with parent creation dates and independent line status.",
+            "Bounded product-line records with quantity, saved price/explicit legacy fallback, gross value, current status, preparation/cancellation timestamps, permitted actors, actual station and printing markers.")
+    add("get_order_item_details", "line_details", {"order_item_id": OS_ID}, {"item": OS_LINE}, order_docs,
+        "One actual OrderItem by ID with parent authorization; no invented line history.",
+        "Current line/parent identity, product/quantity, snapshot/effective price, subtotal, status, permitted actors, timestamps, station, notes and printing metadata.", required=["order_item_id"])
+    for identity, description in (
+        ("get_orders_summary", "All-status order activity, success/cancellation counts and values; full filtered population."),
+        ("get_order_status_summary", "Current order-status counts, percentages, types and calculated values, not status-transition history."),
+        ("get_order_type_summary", "Dine-in/takeaway/delivery comparison with current status distribution and separate successful revenue."),
+        ("get_order_sales_summary", "Completed/Delivered revenue by order creation date, with discounted food/delivery/eligible reservation components."),
+        ("get_order_charges_summary", "Composition of charges for explicit status/type/date filters; all-status calculated values are not revenue."),
+        ("get_order_fulfillment_summary", "Current operational status distribution of matching orders, including all finalized and unfinished states."),
+    ):
+        add(identity, "summary", {**OS_ORDER_FILTERS, **OS_ANALYSIS}, OS_SUMMARY, order_docs + report_docs, description,
+            "Full order/line/quantity counts, status/type percentages, all-status values versus successful revenue, average successful value, item/reservation/delivery/discount totals, bounded trends and unsafe-link exclusions.",
+            domain="finance" if identity in ("get_order_sales_summary", "get_order_charges_summary") else "operations")
+    add("get_order_preparation_summary", "preparation", {**OS_ORDER_FILTERS, **OS_TRENDS, "slowest_page": OS_ID}, OS_PREPARATION, order_docs + report_docs,
+        "Recorded preparation_start-to-end durations, not total customer wait or delivery time; missing/negative durations separate.",
+        "Full valid/missing/invalid preparation counts, Decimal average/min/max minutes, type averages and bounded fastest/slowest order profiles.")
+    add("get_order_staff_activity_summary", "staff_activity", {**OS_ORDER_FILTERS, **OS_PAGING,
+        "staff_sort": {**choice(["order_count", "-order_count", "successful_order_revenue", "-successful_order_revenue", "name", "-name"], "Staff groups ranked over the full population."), "default": "-order_count"}},
+        {"totals": OS_TOTALS, "roles": array(obj({"role": TEXT, "groups": paged(OS_GROUP),
+            "breakdowns": paged(obj({"actor": OS_ACTOR, "order_type": TEXT, "status": TEXT, "order_count": INTEGER, "successful_order_revenue": DECIMAL}))}))}, order_docs,
+        "Separately group created-by, received-by and delivery staff; independent staff-read permission required.",
+        "Unique overall order totals and bounded independent role-association counts/quantities/successful values; permitted staff identity, unassigned groups, no wage/commission/cash-handled inference.")
+    add("get_order_cancellations_summary", "cancellations", {**OS_LINE_FILTERS, **OS_PAGING, "actors_page": OS_ID},
+        {"cancelled_order_count": INTEGER, "cancelled_order_current_value": DECIMAL, "cancelled_line_count": INTEGER, "cancelled_quantity": INTEGER,
+         "cancelled_line_value": DECIMAL, "products": paged(OS_PRODUCT_LINES),
+         "actors": paged(obj({"actor": OS_ACTOR, "line_count": INTEGER, "quantity": INTEGER})), "by_order_type": paged(OS_GROUP)}, order_docs,
+        "Separate cancelled orders from cancelled lines, using creation dates and optional recorded line-cancellation dates.",
+        "Full cancelled-order counts/current potential value, cancelled line counts/quantities/gross values, bounded product/authorized actor/type groups; neither refunds nor confirmed loss/waste.")
+    add("get_order_items_summary", "line_summary", {**OS_LINE_FILTERS, **OS_PAGING},
+        {"totals": obj(OS_LINE_TOTALS), "products": paged(OS_PRODUCT_LINES), "statuses": array(obj({"status": TEXT, **OS_LINE_TOTALS}))}, order_docs,
+        "Ordered line/portion activity by product/category/line status and parent order scope; use existing Menu Sales tools for actual sales rankings.",
+        "Full matching line-record count, quantity and gross value, bounded dish/platter product groups and line-status totals; no assumption that ordered or cancelled quantities are completed sales.")
+    add("get_delivery_orders_summary", "delivery", {**OS_ORDER_FILTERS, **OS_ANALYSIS},
+        {**OS_SUMMARY, "out_for_delivery_count": INTEGER, "assigned_staff_count": INTEGER, "missing_assignment_count": INTEGER,
+         "preparation": os_envelope(OS_PREPARATION)}, order_docs,
+        "Delivery-type orders only, including current in-transit state, assigned staff, charges and successful revenue.",
+        "Full delivery counts/statuses, completed/delivered revenue, discounted delivery fees, assignment/missing counts and recorded preparation distributions; no location, arrival time or cash-handover claim.")
+    add("list_tables", "table_list", {**OS_TABLE_FILTERS, **OS_PAGING, "sort": choice(["id", "-id", "name", "-name", "capacity", "-capacity"], "Table ordering.")},
+        paged(OS_TABLE)["properties"], table_docs, "Current table configuration with stored state and effective reserved precedence; no historical activity dates.",
+        "Bounded table identity/capacity/rate/free-booking policy, stored/effective state, latest active order and permitted current/next booking references; configured seats are not occupied guests.")
+    add("get_table_details", "table_details", OS_TABLE_REF, {"table": OS_TABLE}, table_docs,
+        "One table by ID/unambiguous name, using existing current/next reservation and latest active-order precedence.",
+        "Full current table configuration, notes, effective display state, current order amount and permitted current/next booking references; no historical occupancy estimate.")
+    add("get_tables_summary", "tables_summary", {**OS_TABLE_FILTERS, **OS_PAGING},
+        {"table_count": INTEGER, "configured_seats": INTEGER, "effectively_reserved_count": INTEGER,
+         "stored_status_counts": array(obj({"status": TEXT, "count": INTEGER})),
+         "capacity_status_groups": paged(obj({"stored_status": TEXT, "capacity": INTEGER, "table_count": INTEGER, "configured_seats": INTEGER, "effectively_reserved_count": INTEGER}))}, table_docs,
+        "Full current table/seat counts, stored Available/Occupied/Unavailable and separate effective Reserved counts.",
+        "Full filtered configured table/seating totals and bounded capacity/status groups, keeping stored state and reservation override separate; no dated occupancy percentage.")
+    add("get_table_reservation_schedule", "schedule", {**OS_RES_FILTERS, **OS_PAGING},
+        paged(obj({"reservation": OS_RESERVATION, "has_active_overlap": BOOLEAN}))["properties"], table_docs + reservations,
+        "Read-only table booking schedule by inclusive reservation dates; requires table and reservation source permissions.",
+        "Bounded booking/table identities, scheduled dates/start/end/duration, guests/type/status and active-overlap observation; overlapping records do not establish acceptance of a new booking.")
+    add("list_reservations", "reservation_list", {**OS_RES_FILTERS, **OS_PAGING,
+        "sort": choice(["id", "-id", "reservation_number", "-reservation_number", "reservation_date", "-reservation_date", "start_time", "-start_time", "guests", "-guests"], "Booking ordering.")}, paged(OS_RESERVATION)["properties"], reservations,
+        "Bookings by reservation_date, type/status/table and authorized saved customer lookup; no default date/status restriction.",
+        "Bounded booking records with scheduled times/guests, stored amount, recorded prepayment and separate dynamic/displayed/eligible charges, plus permitted creator identity; booked guests are not attendance.")
+    add("get_reservation_details", "reservation_details", {**OS_RES_REF, **OS_PAGING, "orders_page": OS_ID},
+        {"reservation": OS_RESERVATION, "phone": TEXT, "notes": OPTIONAL_TEXT, "linked_orders": paged(OS_ORDER)}, reservations + order_docs,
+        "Full booking by ID/restaurant number with authorized contacts, current computed charge and linked orders.",
+        "Booking/contact/notes/timestamps, stored amount and prepayment versus dynamic duration/rate charge, unfloored display balance and bounded current linked orders; Free computed display is not an actual fee.")
+    for identity in ("get_reservations_summary", "get_reservation_financial_summary", "get_reservation_guest_demand_summary"):
+        add(identity, "reservation_summary", {**OS_RES_FILTERS, **OS_RES_PAGES}, OS_RES_SUMMARY, reservations,
+            "Full booking-date aggregates: demand/status/type plus distinct stored, prepaid and current calculated financial measures; never standalone successful-order revenue.",
+            "Full reservation/guest totals, stored amounts, recorded prepayments, dynamic/eligible charges and display balances; bounded status/type/table/date/hour/capacity groups, linked-order pages and distinct order count; booking totals stay separate.",
+            domain="finance" if identity == "get_reservation_financial_summary" else "operations")
+    add("list_discount_requests", "request_list", {**OS_REQUEST_FILTERS, **OS_PAGING, "sort": choice(["id", "-id", "created_at", "-created_at", "discount_percent", "-discount_percent"], "Request ordering.")}, paged(OS_REQUEST)["properties"], requests,
+        "Admin/BranchAdmin all-request records by request creation time; pending requests are separate from applied order discounts.",
+        "Bounded requests with order, requested percentage/reason/status, permitted requester/reviewer and decision time; current serializer preview and actual current order total stay separate.")
+    add("get_discount_request_details", "request_details", {"request_id": OS_ID}, {"request": OS_REQUEST}, requests,
+        "One authorized manual request and its current preview, not an immutable historical quote or refund.",
+        "Full request/order/actor/timestamp profile; original/discount/final preview reuses serializer rules including cancelled lines/Free displayed charge, alongside actual order total.", required=["request_id"])
+    add("get_discount_requests_summary", "requests_summary", {**OS_REQUEST_FILTERS, **OS_TRENDS, "requesters_page": OS_ID, "reviewers_page": OS_ID},
+        {"request_count": INTEGER, "distinct_order_count": INTEGER, "by_status": array(obj({"status": TEXT, "count": INTEGER})),
+         **{key: paged(obj({"key": TEXT, "request_count": INTEGER})) for key in ("by_percentage", "by_requester", "by_reviewer")},
+         "trends": paged(obj({"period": TEXT, "request_count": INTEGER}))}, requests,
+        "Full request counts/statuses, percentage distribution and permitted requester/reviewer groups; request-creation dates, not decision dates.",
+        "Matching request and distinct-order counts, all Pending/Approved/Rejected counts and bounded percentage/actor/Kabul trend groups; approvals are not proof of the order's current applied percentage.")
+    add("list_discount_cards", "card_list", {**OS_CARD_FILTERS, **OS_PAGING, "sort": choice(["id", "-id", "card_name", "-card_name", "used_count", "-used_count", "valid_until", "-valid_until"], "Card configuration ordering.")}, paged(OS_CARD)["properties"], cards,
+        "Current branch card configurations; stored status, UTC expiry, null/zero limits and application counters are distinct.",
+        "Bounded cards with percentage/status/validity/minimum/remaining-use data and linked-order count; numbers and customer contacts omitted; configuration checks do not establish full application eligibility.")
+    add("get_discount_card_details", "card_details", {**OS_CARD_REF, **OS_ORDER_REF, "customer_phone": OS_NAME, "include_sensitive": BOOLEAN},
+        {"card": OS_CARD, "notes": TEXT, "card_number": OPTIONAL_TEXT, "customer_name": OPTIONAL_TEXT, "customer_phone": OPTIONAL_TEXT,
+         "order_checks": mp_nullable(obj({"order": OS_REF, "current_total": DECIMAL, "minimum_met": BOOLEAN, "order_finalized": BOOLEAN,
+            "order_already_discounted": BOOLEAN, "exact_phone_matches": {"type": ["boolean", "null"]}}))}, cards,
+        "One card by ID/unambiguous name; optional scoped order eligibility checks; contact/card number only when explicitly requested within card-read permission.",
+        "Full card configuration/notes and current eligibility blockers, explicit unenforced Valid from/zero-limit behavior, linked-order count and optional actual-order/minimum/phone checks; Active alone is not usable.")
+    add("get_discount_cards_summary", "cards_summary", {**OS_CARD_FILTERS, **OS_PAGING},
+        {**{key: INTEGER for key in ("card_count", "recorded_uses", "past_validity_count", "exhausted_count", "unlimited_count", "zero_limit_count")},
+         "stored_status_counts": array(obj({"status": TEXT, "count": INTEGER})),
+         "by_percentage": paged(obj({"percentage": DECIMAL, "card_count": INTEGER, "recorded_uses": INTEGER}))}, cards,
+        "Full current card-state/counter summary, separating stored status, actual expiry/exhaustion and truly unlimited null limits.",
+        "All filtered card/status counts, UTC past-validity/exhausted/unlimited/zero-limit counts, total recorded uses and bounded percentage distribution; uses are not completed/paid orders.")
+    add("get_order_discounts_summary", "discounts_summary", {**OS_ORDER_FILTERS, **OS_ANALYSIS},
+        {**OS_SUMMARY, "discounted_order_count": INTEGER, "discounted_successful_order_count": INTEGER, "total_applied_discount": DECIMAL,
+         "successful_applied_discount": DECIMAL, "average_applied_percentage": NULL_DECIMAL,
+         "card_linked_order_count": OPTIONAL_ID, "matching_approved_request_order_count": OPTIONAL_ID}, order_docs + requests + cards,
+        "Current applied order percentage reductions, successful-order discounts separated; stored discount_amount is not subtracted again.",
+        "Full filtered order context plus discounted-order counts, applied reduction totals, successful reductions, mean percentage and independently permitted card/request associations; not refunds, expenses or proven historical source.", domain="finance")
+    return tuple(specs)
+
+
 def definitions():
-    return contractor_definitions() + expense_definitions() + inventory_procurement_definitions()
+    return contractor_definitions() + expense_definitions() + inventory_procurement_definitions() + menu_definitions() + orders_definitions()
 
 
 def register_tools(registry):

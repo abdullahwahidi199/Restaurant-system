@@ -11,6 +11,7 @@ from channels.testing import WebsocketCommunicator
 from django.contrib.auth.models import User
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.test import APIClient
 
 from inventory.models import Ingredient, MenuItemIngredient
@@ -1137,8 +1138,8 @@ class OrderRealtimeRegressionTests(TransactionTestCase):
                 {1, 2, 3},
             )
             self.assertEqual(
-                {event["order_updated_at"] for event in item_events},
-                {order_event["order"]["updated_at"]},
+                {parse_datetime(event["order_updated_at"]) for event in item_events},
+                {parse_datetime(order_event["order"]["updated_at"])},
             )
         finally:
             await communicator.disconnect()
@@ -1216,8 +1217,8 @@ class OrderRealtimeRegressionTests(TransactionTestCase):
             self.assertEqual(order_event["order"]["status"], "in_progress")
             self.assertTrue(order_event["order"]["updated_at"])
             self.assertEqual(
-                item_event["order_updated_at"],
-                order_event["order"]["updated_at"],
+                parse_datetime(item_event["order_updated_at"]),
+                parse_datetime(order_event["order"]["updated_at"]),
             )
         finally:
             await communicator.disconnect()

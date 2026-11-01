@@ -16,12 +16,15 @@ selects known document IDs and registered tools in one `retrieve_business_contex
 call. The executor fetches exact documents and dispatches validated tools; the
 second model call interprets these results. No search/discovery call is needed.
 Additional retrieval is bounded to three rounds and five model requests by default.
-The production registry contains 48 read-only tools: 13 [Contractors tools](CONTRACTORS.md),
-five [Expenses tools](EXPENSES.md) in Finance, and 30
-[Inventory/Procurement tools](INVENTORY_PROCUREMENT.md). Other modules remain
-documentation-only. Business contracts, handlers, operation
+The production registry contains 113 read-only tools: 13 [Contractors tools](CONTRACTORS.md),
+five [Expenses tools](EXPENSES.md) in Finance, 30
+[Inventory/Procurement tools](INVENTORY_PROCUREMENT.md), 29
+[Menu, Kitchen, Production, Feedback and Sales tools](MENU_KITCHEN_SALES.md), and 36
+[Orders, Tables, Reservations and Discounts tools](ORDERS.md).
+Dashboard, HR and Payroll remain documentation-only. Business contracts, handlers, operation
 permission bindings and registration live in `tools.py`. Read-only selectors live
-in `contractors/selectors.py`, `expenses/selectors.py` and `inventory/selectors.py`
+in `contractors/selectors.py`, `expenses/selectors.py`, `inventory/selectors.py`,
+`menu/selectors.py`, `reports/selectors.py` and `orders/selectors.py`
 beside their models.
 The Stage 0 orchestration, scopes,
 conversation and audit infrastructure are reused.
@@ -44,11 +47,12 @@ Most Admin guides allow active, correctly scoped `Admin` and `BranchAdmin` staff
 Branch migration and branch administration guides are Admin-only. Visibility
 policy lives in `documents.py`; empty YAML `roles` and descriptions grant nothing.
 Reading a definition never authorizes the actions/records discussed in it.
-The eight Contractors guides and two Expenses guides additionally follow their
-corresponding read-operation API permissions for authenticated specialist staff.
+The Contractors, Expenses, Inventory/Procurement, Menu/Kitchen, Production,
+Feedback, Menu Sales and Orders/Tables/Reservations/Discount guides additionally follow their corresponding
+read-operation API permissions for authenticated specialist staff.
 Each tool checks the actual permission classes of every application operation it
 reads, using a freshly validated user/context binding. Permissions are never
-inferred from a combined role allowlist. Both APIs currently permit `Admin`,
+inferred from a combined role allowlist. The Contractors and Expenses APIs permit `Admin`,
 `BranchAdmin`, `FinanceManager`, `OperationsManager` and `InventoryManager` reads.
 Other Admin guides retain the original policy.
 

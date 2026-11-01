@@ -10,6 +10,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from ai_assistant.testing import ScriptedProvider
 from business_analyst.documents import DocumentRepository
+from business_analyst.config import Limits
 from business_analyst.errors import OperationError
 from business_analyst.models import TurnAudit
 from business_analyst.registry import ToolRegistry, json_bytes, production_registry
@@ -22,16 +23,18 @@ from .test_inventory_procurement_tools import InventoryProcurementFixture
 
 
 ARTIFACTS = Path(__file__).resolve().parents[4] / "artifacts/business_analyst_capability_map"
+BASELINE = Path(__file__).with_name("fixtures") / "capability_contracts_before.sha256.json"
 
 
 class FullContractDocuments(DocumentRepository):
     """Reproduce the original AI representation from the same internal registry."""
     def capability_map(self, principal, registry):
         result = super().capability_map(principal, registry)
+        original_ids = set(json.loads(BASELINE.read_text(encoding="utf-8"))["tools"])
         for domain in result["domains"]:
             domain["tools"] = [{"id": tool["id"], "description": tool["description"],
                 "parameters": tool["parameters"], "output": registry.get(tool["id"]).output,
-                "knowledge_ids": tool["knowledge_ids"]} for tool in domain["tools"]]
+                "knowledge_ids": tool["knowledge_ids"]} if tool["id"] in original_ids else tool for tool in domain["tools"]]
         return result
 
 
@@ -45,11 +48,12 @@ class CapabilityMapFixture(InventoryProcurementFixture):
 
 class CompactCapabilityMapTests(CapabilityMapFixture):
     def test_complete_coverage_and_exact_existing_contract_fingerprints(self):
-        baseline = json.loads((Path(__file__).with_name("fixtures") / "capability_contracts_before.sha256.json").read_text(encoding="utf-8"))
+        baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
         result = self.documents.capability_map(self.context.principal, self.tools)
         entries = [t for domain in result["domains"] for t in domain["tools"]]
         self.assertEqual(len(entries), len({t["id"] for t in entries}))
         self.assertEqual({t["id"] for t in entries}, {t.id for t in definitions()})
+        self.assertTrue(set(baseline["tools"]).issubset({t["id"] for t in entries}))
         self.assertEqual(len(result["domains"]), 10)
         self.assertEqual(sum(len(d["documents"]) for d in result["domains"]), 78)
         catalog = [{key: domain[key] for key in ("id", "description", "documents")} for domain in result["domains"]]
@@ -62,7 +66,7 @@ class CompactCapabilityMapTests(CapabilityMapFixture):
                 Draft202012Validator.check_schema(entry["parameters"])
                 self.assertEqual(entry["returns"], tool.returns)
                 self.assertGreater(len(entry["returns"]), 60)
-                for key, expected in baseline["tools"][tool.id].items():
+                for key, expected in baseline["tools"].get(tool.id, {}).items():
                     value = list(tool.knowledge_ids) if key == "knowledge_ids" else getattr(tool, key)
                     self.assertEqual(hashlib.sha256(json_bytes(value)).hexdigest(), expected, key)
 
@@ -91,7 +95,15 @@ class CompactCapabilityMapTests(CapabilityMapFixture):
         second = DocumentRepository().capability_map(self.context.principal, production_registry(DocumentRepository()))
         self.assertEqual(json_bytes(first), json_bytes(second))
         full = FullContractDocuments().capability_map(self.context.principal, self.tools)
-        self.assertLess(len(json_bytes(first)), len(json_bytes(full)) * 0.5)
+        # Keep the original optimization measurement on its original 48 tools;
+        # subsequent domains are compact in both projections, not a fake baseline.
+        original_ids = set(json.loads(BASELINE.read_text(encoding="utf-8"))["tools"])
+        def original_projection(value):
+            value = copy.deepcopy(value)
+            for domain in value["domains"]:
+                domain["tools"] = [t for t in domain["tools"] if t["id"] in original_ids]
+            return value
+        self.assertLess(len(json_bytes(original_projection(first))), len(json_bytes(original_projection(full))) * 0.5)
         before_tools = [t for d in full["domains"] for t in d["tools"]]
         after_tools = [t for d in first["domains"] for t in d["tools"]]
         self.assertEqual([t["id"] for t in before_tools], [t["id"] for t in after_tools])
@@ -179,7 +191,11 @@ class CompactCapabilityMapTests(CapabilityMapFixture):
                         return final("Agreement values, recognized invoice charges, payment rows and current balances are separate measures.",
                                      citations=[r["evidence_id"] for r in evidence["results"]])
                     provider = ScriptedProvider([select, answer])
-                    result = ConversationService(provider=provider, documents=repository).reply(user=self.admin, question=question)
+                    # The intentionally verbose historical control exceeds the
+                    # production budget after adding Orders. Keep this comparison
+                    # test-only; compact production requests retain their limits.
+                    result = ConversationService(provider=provider, documents=repository,
+                        limits=Limits(context_bytes=600000)).reply(user=self.admin, question=question)
                     audit = TurnAudit.objects.get(pk=result["request_id"])
                     self.assertEqual((audit.model_calls, audit.batches, audit.operations, audit.status), (2, 1, len(doc_ids) + len(tool_specs), "completed"))
                     self.assertEqual(len(result["message"]["sources"]), len(doc_ids) + len(tool_specs))
