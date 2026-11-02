@@ -89,7 +89,7 @@ class MenuToolTests(MenuFixture):
     def test_all_29_registered_in_compact_map_and_every_handler_output_validates(self):
         new = menu_definitions()
         self.assertEqual(len(new), 29)
-        self.assertEqual(len(definitions()), 139)
+        self.assertEqual(len(definitions()), 146)
         entries = {t["id"]: t for d in self.documents.map["domains"] for t in d["tools"]}
         expected = {"restaurant": 20, "operations": 3, "administration": 2, "finance": 4}
         for domain, count in expected.items():

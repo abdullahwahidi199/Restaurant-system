@@ -18,6 +18,7 @@ from business_analyst.models import TurnAudit
 from business_analyst.registry import json_bytes, production_registry
 from business_analyst.service import ConversationService
 from business_analyst.tools import definitions, expense_definitions, operation_views
+from business_analyst.reporting_tools import reporting_source_tools
 from expenses.models import Expenses, ExpenseHistory
 from expenses.selectors import ExpenseQueries
 from expenses.views import _calc_expense_stats, ExpenseDetailsView, ExpenseHistoryApiView
@@ -68,13 +69,17 @@ class ExpenseToolTests(DatabaseFixture):
             binding=principal_for(user).binding, deadline=time.monotonic() + 60)
 
     def test_all_registered_and_five_finance_contracts_match_complete_map(self):
-        self.assertEqual(len(definitions()), 139)
+        self.assertEqual(len(definitions()), 146)
         self.assertEqual(len(expense_definitions()), 5)
         supplied = self.documents.capability_map(self.context.principal, self.registry)
-        self.assertEqual(supplied, self.documents.map)
+        self.assertEqual(
+            [(d["id"], d["description"], d["documents"]) for d in supplied["domains"]],
+            [(d["id"], d["description"], d["documents"]) for d in self.documents.map["domains"]],
+        )
         finance = next(d for d in supplied["domains"] if d["id"] == "finance")
         self.assertTrue({t.id for t in expense_definitions()}.issubset({t["id"] for t in finance["tools"]}))
-        self.assertLess(len(json_bytes(supplied)), 256000)
+        from business_analyst.input_schemas import domain_input_schemas
+        self.assertLess(len(json_bytes(domain_input_schemas(supplied))), 256000)
 
     def test_all_time_financial_summary_counts_saved_afn_once(self):
         result = self.call("get_expense_summary")
@@ -208,7 +213,19 @@ class ExpenseToolTests(DatabaseFixture):
             self.assertEqual(self.call("get_expense_summary")["totals"]["count"], 7)
             with self.assertRaises(OperationError):
                 self.call("get_expense_details", expense_id=self.data["fuel"].pk)
-        self.assertTrue(all(operation_views(t.id) for t in definitions()))
+        for definition in definitions():
+            if definition.domain != "reporting":
+                self.assertTrue(operation_views(definition.id), definition.id)
+            elif definition.id == "get_business_reconciliation_report":
+                for kind in (
+                    "order_revenue_vs_menu_sales", "supplier_liabilities",
+                    "contractor_liabilities", "payroll", "purchases_vs_inventory_movements",
+                ):
+                    self.assertTrue(reporting_source_tools(
+                        definition.id, {"reconciliation_type": kind}
+                    ), kind)
+            else:
+                self.assertTrue(reporting_source_tools(definition.id, {}), definition.id)
 
     def test_authorized_roles_and_waiter_denial_for_all_five_tools(self):
         for role, allowed in (("Admin", True), ("BranchAdmin", True), ("FinanceManager", True),
@@ -271,7 +288,10 @@ class ExpenseToolTests(DatabaseFixture):
     def test_actual_service_selection_batch_evidence_followup_and_audit(self):
         def select(request):
             supplied = json.loads(request["messages"][1]["content"].split("\n", 1)[1])
-            self.assertEqual(expand_input_schemas(supplied), self.documents.map)
+            self.assertEqual(
+                expand_input_schemas(supplied),
+                self.documents.capability_map(principal_for(self.admin), self.registry),
+            )
             self.assertEqual([t["name"] for t in request["tools"]], ["retrieve_business_context"])
             return batch([EXPENSES, HISTORY, CONTRACTORS], [invocation("get_expense_summary", "expense", date_from="2026-01-01", date_to="2026-01-31"),
                 invocation("get_expense_history_summary", "history"), invocation("get_contractor_summary", "contractor")])

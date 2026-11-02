@@ -10,6 +10,8 @@ from ai_assistant.model_configuration import MODELS, EFFORTS, model_options
 from ai_assistant.provider import DeepSeekProvider
 from ai_assistant.testing import ScriptedProvider
 from business_analyst.models import TurnAudit
+from business_analyst.context import principal_for
+from business_analyst.registry import production_registry
 from expenses.views import expensesApi
 from .expense_data import create_expense_data
 from .helpers import DatabaseFixture, batch, final, invocation
@@ -56,7 +58,12 @@ class ChatIntegrationTests(DatabaseFixture):
                         self.assertEqual(payload.get("reasoning_effort"), None if effort == "none" else effort)
                         if len(requests) == 1:
                             supplied = json.loads(payload["messages"][1]["content"].split("\n", 1)[1])
-                            self.assertEqual(expand_input_schemas(supplied), self.documents.map)
+                            self.assertEqual(
+                                expand_input_schemas(supplied),
+                                self.documents.capability_map(
+                                    principal_for(self.admin), production_registry(self.documents)
+                                ),
+                            )
                         else:
                             self.assertEqual(payload["messages"][1]["content"], "Explain expense conversion.")
                         message = {"role": "assistant"}

@@ -55,14 +55,21 @@ class CompactCapabilityMapTests(CapabilityMapFixture):
         self.assertEqual(len(entries), len({t["id"] for t in entries}))
         self.assertEqual({t["id"] for t in entries}, {t.id for t in definitions()})
         self.assertTrue(set(baseline["tools"]).issubset({t["id"] for t in entries}))
-        self.assertEqual(len(result["domains"]), 10)
+        self.assertEqual(len(result["domains"]), 11)
         self.assertEqual(sum(len(d["documents"]) for d in result["domains"]), 78)
-        catalog = [{key: domain[key] for key in ("id", "description", "documents")} for domain in result["domains"]]
+        # The historical fingerprint covers the original ten-domain catalog;
+        # Phase 1 appends an empty-document reporting domain.
+        catalog = [{key: domain[key] for key in ("id", "description", "documents")}
+                   for domain in result["domains"] if domain["id"] != "reporting"]
         self.assertEqual(hashlib.sha256(json_bytes(catalog)).hexdigest(), baseline["catalog_sha256"])
         for entry in entries:
             with self.subTest(tool=entry["id"]):
                 tool = self.tools.get(entry["id"])
-                self.assertEqual(set(entry), {"id", "description", "parameters", "returns", "knowledge_ids"})
+                self.assertEqual(
+                    set(entry),
+                    {"id", "description", "parameters", "returns", "knowledge_ids"}
+                    | ({"selection_hint"} if tool.domain == "reporting" else set()),
+                )
                 self.assertEqual(entry["parameters"], tool.parameters)
                 Draft202012Validator.check_schema(entry["parameters"])
                 self.assertEqual(entry["returns"], tool.returns)

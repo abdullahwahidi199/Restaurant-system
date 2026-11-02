@@ -140,7 +140,7 @@ class HRPayrollFixture(DatabaseFixture):
 
 class HRPayrollToolsTests(HRPayrollFixture):
     def test_all_26_contracts_validate_and_previous_113_unchanged(self):
-        self.assertEqual(len(hr_payroll_definitions()),26); self.assertEqual(len(definitions()),139)
+        self.assertEqual(len(hr_payroll_definitions()),26); self.assertEqual(len(definitions()),146)
         self.assertEqual(sum(t.domain=="hr" for t in hr_payroll_definitions()),11)
         baseline=json.loads(Path(__file__).with_name("fixtures").joinpath("hr_payroll_previous_contracts.sha256.json").read_text(encoding="utf-8"))
         self.assertEqual(len(baseline),113)

@@ -51,6 +51,15 @@ def operation_views(tool_id):
 def authorize_tool(tool_id, context, parameters):
     context.check_deadline()
     principal = context.principal
+    # Cross-domain reports fail closed: every source retains its own existing
+    # API permission policy.  The dependency list is server-owned and cannot be
+    # widened or replaced by model arguments.
+    from .reporting_tools import reporting_source_tools
+    reporting_sources = reporting_source_tools(tool_id, parameters)
+    if reporting_sources is not None:
+        return bool(reporting_sources) and all(
+            authorize_tool(source, context, {}) for source in reporting_sources
+        )
     if inventory_operation_views(tool_id):
         try:
             authorize_inventory(principal, tool_id)
@@ -132,6 +141,11 @@ def can_read_business_document(principal, document_id):
         "admin_payroll_records": "list_payroll_records",
         "admin_payroll_salary_advances": "list_salary_advances",
         "admin_payroll_payments": "list_payroll_payments",
+        "admin_reports_shared_period_rules": "get_financial_performance_report",
+        "admin_reports_finance_profit_cost": "get_financial_performance_report",
+        "admin_reports_finance_purchase_contractor_payroll": "get_financial_performance_report",
+        "admin_reports_finance_profit_flow_cash": "get_financial_cash_activity_report",
+        "admin_reports_finance_detail_coverage": "get_financial_cost_breakdown",
     }
     tool_id = policy.get(document_id)
     if document_id.startswith("admin_inventory_"):
@@ -1854,7 +1868,10 @@ def hr_payroll_definitions():
 
 
 def definitions():
-    return contractor_definitions() + expense_definitions() + inventory_procurement_definitions() + menu_definitions() + orders_definitions() + hr_payroll_definitions()
+    from .reporting_tools import reporting_definitions
+    return (contractor_definitions() + expense_definitions() + inventory_procurement_definitions()
+            + menu_definitions() + orders_definitions() + hr_payroll_definitions()
+            + reporting_definitions())
 
 
 def register_tools(registry):

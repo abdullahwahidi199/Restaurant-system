@@ -30,7 +30,7 @@ class Stage4ToolMetadataTests(SimpleTestCase):
                     self.assertEqual(hashlib.sha256(json_bytes(getattr(tool, field))).hexdigest(), digest)
 
     def test_descriptions_are_unique_and_only_list_returns_remain_shared(self):
-        self.assertEqual(len(self.tools), 139)
+        self.assertEqual(len(self.tools), 146)
         by_description = defaultdict(list)
         by_returns = defaultdict(list)
         for tool in self.tools.values():

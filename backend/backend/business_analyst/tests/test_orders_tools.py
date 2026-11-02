@@ -114,7 +114,7 @@ class OrdersToolTests(MenuFixture):
 
     def test_all_36_contracts_execute_validate_and_preserve_previous_77(self):
         self.assertEqual(len(orders_definitions()),36)
-        self.assertEqual(len(definitions()),139)
+        self.assertEqual(len(definitions()),146)
         frozen=json.loads(Path(__file__).with_name("fixtures").joinpath("orders_previous_contracts.sha256.json").read_text(encoding="utf-8"))
         self.assertEqual(len(frozen),77)
         for identity, fields in frozen.items():
@@ -251,6 +251,12 @@ class OrdersToolTests(MenuFixture):
         self.assertEqual(self.call("list_discount_cards",past_validity=True)["pagination"]["total"],1)
 
     def test_card_expiry_uses_source_utc_today_even_across_kabul_midnight(self):
+        # Keep authorization active at the intentionally frozen source date;
+        # the shared fixture otherwise uses a rolling subscription window.
+        type(self.restaurant.subscription).objects.filter(restaurant=self.restaurant).update(
+            starts_at=datetime(2026, 1, 1).date(),
+            expires_at=datetime(2027, 1, 1).date(),
+        )
         with patch("django.utils.timezone.now",return_value=datetime(2026,10,31,20,30,tzinfo=datetime_timezone.utc)):
             card=self.call("get_discount_card_details",discount_card_id=self.expired_card.pk)["card"]
         self.assertEqual(card["validity_checked_on_utc_date"],"2026-10-31")

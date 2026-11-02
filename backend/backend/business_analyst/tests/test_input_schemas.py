@@ -179,7 +179,7 @@ class DomainInputSchemaTests(SimpleTestCase):
     def test_every_domain_schema_and_all_metadata_reconstruct_exactly(self):
         restored = expand_input_schemas(self.compact)
         self.assertEqual(canonical(restored), canonical(self.original))
-        self.assertEqual(len([t for d in restored["domains"] for t in d["tools"]]), 139)
+        self.assertEqual(len([t for d in restored["domains"] for t in d["tools"]]), 146)
         self.assertEqual(sum(len(d["documents"]) for d in restored["domains"]), 78)
         for domain in restored["domains"]:
             for tool in domain["tools"]:

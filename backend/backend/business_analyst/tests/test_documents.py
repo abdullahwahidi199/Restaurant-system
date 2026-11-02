@@ -86,19 +86,37 @@ class DocumentTests(SimpleTestCase):
         self.assertNotIn(ADMIN_DOC, ids)
         self.assertIn(DOC, ids)
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "contractors")), 13)
-        self.assertTrue(all(not domain["tools"] for domain in capability_map["domains"] if domain["id"] not in {"contractors", "finance", "inventory", "procurement", "restaurant", "operations", "administration", "hr", "payroll"}))
+        self.assertTrue(all(not domain["tools"] for domain in capability_map["domains"] if domain["id"] not in {"contractors", "finance", "inventory", "procurement", "restaurant", "operations", "administration", "hr", "payroll", "reporting"}))
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "inventory")), 18)
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "procurement")), 12)
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "finance")), 13)
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "hr")), 11)
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "payroll")), 15)
+        self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "reporting")), 7)
         self.assertNotIn("tool_hints", json.dumps(capability_map))
         with self.assertRaises(ValueError):
             registry.register(None)
 
     def test_complete_compact_map_matches_every_document_and_contains_only_selection_fields(self):
         runtime = self.documents.capability_map(self.admin, production_registry(self.documents))
-        self.assertEqual(runtime, self.documents.map)
+        # The reporting declarations intentionally keep only IDs and short
+        # selection hints so the checked-in catalog remains below its bounded
+        # loader size. Runtime contracts still come exclusively from registry.
+        self.assertEqual(
+            [(d["id"], d["description"], d["documents"]) for d in runtime["domains"]],
+            [(d["id"], d["description"], d["documents"]) for d in self.documents.map["domains"]],
+        )
+        declared = {t["id"]: t for d in self.documents.map["domains"] for t in d["tools"]}
+        registry = production_registry(self.documents)
+        for domain in runtime["domains"]:
+            for tool in domain["tools"]:
+                authoritative = registry.get(tool["id"])
+                self.assertEqual(tool["description"], authoritative.description)
+                self.assertEqual(tool["parameters"], authoritative.parameters)
+                self.assertEqual(tool["returns"], authoritative.returns)
+                self.assertEqual(tool["knowledge_ids"], list(authoritative.knowledge_ids))
+                if "selection_hint" in declared[tool["id"]]:
+                    self.assertEqual(tool["selection_hint"], declared[tool["id"]]["selection_hint"])
         self.assertEqual(set(runtime), {"schema_version", "id", "domains"})
         identities = []
         for domain in runtime["domains"]:
