@@ -92,7 +92,7 @@ class DocumentTests(SimpleTestCase):
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "finance")), 13)
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "hr")), 11)
         self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "payroll")), 15)
-        self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "reporting")), 7)
+        self.assertEqual(len(next(domain["tools"] for domain in capability_map["domains"] if domain["id"] == "reporting")), 16)
         self.assertNotIn("tool_hints", json.dumps(capability_map))
         with self.assertRaises(ValueError):
             registry.register(None)

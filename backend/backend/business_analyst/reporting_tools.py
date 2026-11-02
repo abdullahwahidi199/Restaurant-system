@@ -1,7 +1,9 @@
-"""Thin Business Analyst registrations for Phase 1 financial reporting."""
+"""Thin Business Analyst registrations for Phase 1 and Phase 2 reporting."""
 from functools import partial
 
 from menu.selectors import menu_json_values
+from system.analytical_reporting import ALL_DIMENSIONS, METRIC_REGISTRY, AnalyticalReportQueries
+from system.reporting_selectors import OperationalReportingQueries
 from system.selectors import FinancialReportingQueries, ReportingQueryError
 
 from .errors import OperationError
@@ -25,6 +27,8 @@ NULL_AMOUNT = {"type": ["string", "null"], "pattern": r"^-?\d+\.\d{2}$"}
 OPTIONAL_TEXT = {"type": ["string", "null"]}
 DATE = {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"}
 ARRAY_TEXT = {"type": "array", "items": TEXT}
+OPEN_OBJECT = {"type": "object"}
+ARRAY_OBJECT = {"type": "array", "items": OPEN_OBJECT}
 
 
 def array(item):
@@ -201,12 +205,69 @@ REPORTING_SOURCES = {
         "get_order_sales_summary", "get_menu_cost_estimates", "get_waste_summary",
         "get_expense_summary", "get_service_invoices_summary", "get_payroll_cost_summary",
     ),
+    "get_order_peak_hours_report": ("get_orders_summary",),
+    "get_menu_profitability_estimates": ("get_menu_sales_summary", "get_menu_cost_estimates"),
+    "get_purchase_cost_intelligence_report": ("get_procurement_summary",),
+    "get_inventory_cost_analysis_report": (
+        "get_inventory_summary", "get_stock_movements_summary", "get_procurement_summary",
+    ),
+    "get_staff_performance_report": ("get_order_staff_activity_summary", "get_attendance_summary"),
+    "get_reporting_data_quality": (
+        "get_order_sales_summary", "get_menu_sales_summary", "get_menu_cost_estimates",
+        "get_inventory_summary", "get_procurement_summary",
+    ),
 }
+
+BRANCH_METRIC_SOURCES = {
+    "successful_order_revenue": ("get_order_sales_summary",),
+    "successful_order_count": ("get_order_sales_summary",),
+    "average_successful_order_value": ("get_order_sales_summary",),
+    "ordinary_expense": ("get_expense_summary",),
+    "contractor_expense": ("get_service_invoices_summary",),
+    "payroll_expense": ("get_payroll_cost_summary",),
+    "estimated_cogs": ("get_order_sales_summary", "get_menu_cost_estimates"),
+    "estimated_gross_profit": ("get_order_sales_summary", "get_menu_cost_estimates"),
+    "estimated_net_profit": ("get_financial_performance_report",),
+    "current_stock_value": ("get_inventory_summary",),
+    "recorded_waste_cost": ("get_waste_summary",),
+    "current_supplier_liabilities": ("get_suppliers_summary",),
+    "current_contractor_liabilities": ("get_contractor_summary",),
+    "current_outstanding_salaries": ("get_outstanding_salaries_summary",),
+}
+
+
+def _metric_sources(metric_ids):
+    sources = []
+    for metric_id in metric_ids:
+        definition = METRIC_REGISTRY.get(metric_id)
+        if definition is None:
+            return ()
+        sources.append(definition.permission_source)
+        if definition.source == "menu":
+            sources.append("get_menu_sales_summary")
+        if definition.source == "financial" and metric_id in {"estimated_gross_profit", "estimated_net_profit"}:
+            sources.append("get_financial_performance_report")
+    return tuple(dict.fromkeys(sources))
 
 
 def reporting_source_tools(tool_id, parameters):
     if tool_id in REPORTING_SOURCES:
         return REPORTING_SOURCES[tool_id]
+    if tool_id == "get_staff_compensation_report":
+        sources = [
+            "get_payroll_cost_summary", "get_outstanding_salaries_summary",
+            "get_payroll_payments_summary", "get_salary_advances_summary",
+        ]
+        if parameters.get("include_operational_activity"):
+            sources.extend(("get_order_staff_activity_summary", "get_attendance_summary"))
+        return tuple(sources)
+    if tool_id == "get_branch_comparison_report":
+        return tuple(dict.fromkeys(
+            source for metric_id in parameters.get("metrics", ())
+            for source in BRANCH_METRIC_SOURCES.get(metric_id, ())
+        ))
+    if tool_id == "run_analytical_report":
+        return _metric_sources(parameters.get("metrics", ()))
     if tool_id != "get_business_reconciliation_report":
         return None
     return {
@@ -221,14 +282,14 @@ def reporting_source_tools(tool_id, parameters):
     }.get(parameters.get("reconciliation_type"), ())
 
 
-def _handler(identity, method):
+def _handler(identity, method, selector=FinancialReportingQueries):
     # Import lazily because tools.py owns the common authorization wrapper.
     from .tools import business_tool
 
     def handler(context, parameters):
         context.check_deadline()
         try:
-            result = getattr(FinancialReportingQueries(
+            result = getattr(selector(
                 principal=context.principal, operation=identity, parameters=parameters
             ), method)()
         except ReportingQueryError as exc:
@@ -250,7 +311,8 @@ def reporting_definitions():
     )
     specs = []
 
-    def add(identity, method, parameters, output, knowledge, description, returns, required=()):
+    def add(identity, method, parameters, output, knowledge, description, returns, required=(),
+            selector=FinancialReportingQueries):
         specs.append(ToolDefinition(
             id=identity,
             domain="reporting",
@@ -259,7 +321,7 @@ def reporting_definitions():
             output=envelope(output),
             knowledge_ids=tuple(knowledge),
             authorize=partial(_authorize, identity),
-            handler=_handler(identity, method),
+            handler=_handler(identity, method, selector),
             returns=returns,
         ))
 
@@ -349,6 +411,150 @@ def reporting_definitions():
         "Reconcile one focused set of related financial measures without assuming every legitimate date/population difference is a defect.",
         "Named values and date bases, signed comparisons, known explanations, computable residuals, supporting counts/amounts and warnings; records are never corrected automatically.",
         required=("reconciliation_type",),
+    )
+
+    phase2_docs = (
+        "admin_reports_shared_period_rules", "admin_reports_orders_cards",
+        "admin_reports_menu_scope_cards", "admin_inventory_stock_movements",
+        "admin_procurement_purchase_invoices", "admin_hr_attendance", "admin_payroll_records",
+    )
+    optional_period = {
+        "date": {**DATE, "description": "One inclusive Kabul business date; mutually exclusive with range bounds."},
+        **PERIOD_INPUTS,
+    }
+    page = {"page": {"type": "integer", "minimum": 1, "maximum": 10000, "default": 1},
+            "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}
+    identifier = {"type": "integer", "minimum": 1}
+    name = {"type": "string", "minLength": 1, "maxLength": 120}
+    order_type = choice(["dine-in", "takeaway", "delivery"], "Stored order type.")
+    order_status = choice([
+        "pending", "in_progress", "ready", "completed", "cancelled", "served",
+        "picked_up", "out_for_delivery", "delivered",
+    ], "Current order status.")
+
+    add(
+        "get_order_peak_hours_report", "peak_hours",
+        {**optional_period, "order_type": order_type, "status": order_status,
+         "group_by": {**choice(["hour", "weekday", "hour_weekday"], "Primary demand grouping; all hour and weekday distributions are still returned."), "default": "hour"},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 24, "default": 10}},
+        {"filters": OPEN_OBJECT, "totals": OPEN_OBJECT, "hours": ARRAY_OBJECT, "weekdays": ARRAY_OBJECT,
+         "order_types": ARRAY_OBJECT, "hour_weekday_combinations": ARRAY_OBJECT, "busiest": ARRAY_OBJECT},
+        phase2_docs,
+        "Order demand by Kabul creation hour and weekday, including zero hour buckets, current status/type counts and Completed/Delivered revenue.",
+        "Full-period order totals plus 24 hourly buckets, seven weekday buckets, order-type distribution, optional hour/weekday combinations and bounded busiest-hour ranking.",
+        selector=OperationalReportingQueries,
+    )
+    add(
+        "get_menu_profitability_estimates", "menu_profitability",
+        {**optional_period, "product_type": choice(["dish", "platter"], "Independently sold product type."),
+         "product_id": identifier, "product_name": name, "category_id": identifier, "category_name": name,
+         "minimum_sales_quantity": {"type": "integer", "minimum": 0, "default": 0},
+         "complete_cost_only": {"type": "boolean", "default": False},
+         "ranking": {**choice(["sales", "estimated_contribution", "estimated_margin", "quantity"], "Ranking over the complete qualifying population."), "default": "estimated_contribution"}, **page},
+        {"ranking_metric": TEXT, "totals": OPEN_OBJECT, "results": ARRAY_OBJECT, "pagination": OPEN_OBJECT},
+        phase2_docs,
+        "Historical attributed menu sales combined with current recipe/component cost estimates; incomplete costs are never treated as zero or definitive profit.",
+        "Complete qualifying totals and paginated dish/platter estimates with historical net revenue, current price/cost, applied COGS, contribution, margin, coverage and rank.",
+        selector=OperationalReportingQueries,
+    )
+    add(
+        "get_purchase_cost_intelligence_report", "purchase_cost_intelligence",
+        {**optional_period, "ingredient_id": identifier, "ingredient_name": name,
+         "supplier_id": identifier, "supplier_name": name,
+         "status": choice(["draft", "unpaid", "partially_paid", "paid"], "Invoice status; omitted excludes drafts."),
+         "group_by": {**choice(["ingredient", "supplier", "day", "month"], "Every group retains ingredient identity and stored unit."), "default": "ingredient"},
+         "ranking": {**choice(["charges", "quantity", "unit_price"], "Descending group ranking."), "default": "charges"}, **page},
+        {"group_by": TEXT, "totals": OPEN_OBJECT, "results": ARRAY_OBJECT, "pagination": OPEN_OBJECT},
+        phase2_docs,
+        "Historical purchase-line price intelligence using saved quantities, unit prices and charges, with supplierless activity and unit-safe weighted averages.",
+        "Complete charges and quantities by stored unit plus paginated ingredient/supplier/period groups with weighted average and min/max recorded unit prices.",
+        selector=OperationalReportingQueries,
+    )
+    add(
+        "get_inventory_cost_analysis_report", "inventory_cost_analysis",
+        {**optional_period, "ingredient_id": identifier, "ingredient_name": name, "unit": name,
+         "ranking": {**choice(["current_value", "waste_quantity", "purchase_charges"], "Descending ingredient ranking."), "default": "current_value"}, **page},
+        {"current": OPEN_OBJECT, "results": ARRAY_OBJECT, "pagination": OPEN_OBJECT},
+        phase2_docs,
+        "Current inventory valuation beside historical purchase, consumption, waste, adjustment and authorized transfer activity without reconstructing historical stock.",
+        "Present-state stock totals and paginated ingredient activity with signed quantities, recorded historical waste cost and separately labeled current-cost waste estimate.",
+        selector=OperationalReportingQueries,
+    )
+    add(
+        "get_staff_performance_report", "staff_performance",
+        {**optional_period, "employee_role": name,
+         "ranking": {**choice(["order_count", "successful_order_count", "cancelled_order_count", "associated_successful_revenue"], "Role-association ranking metric."), "default": "order_count"},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}},
+        {"ranking_metric": TEXT, "associations": ARRAY_OBJECT, "association_population_count": INTEGER,
+         "attendance": ARRAY_OBJECT},
+        phase2_docs,
+        "Role-specific created, received and delivery order associations plus recorded attendance; never infers preparation, collections, wages or hours worked.",
+        "Bounded role-association rankings with counts/revenue and authorized attendance status counts, keeping each employee action role separate.",
+        selector=OperationalReportingQueries,
+    )
+    add(
+        "get_staff_compensation_report", "staff_compensation",
+        {**optional_period, "employee_role": name,
+         "include_operational_activity": {"type": "boolean", "default": False},
+         "ranking": {**choice(["earned_payroll_expense", "approved_net_salary", "recorded_salary_payments", "current_outstanding_approved_salary", "issued_advances"], "Compensation measure ranking."), "default": "earned_payroll_expense"}, **page},
+        {"totals": OPEN_OBJECT, "payroll_status_distribution": ARRAY_OBJECT, "results": ARRAY_OBJECT,
+         "pagination": OPEN_OBJECT, "operational_activity": {"type": ["object", "null"]}},
+        phase2_docs,
+        "Authorized payroll expense, approved net salary, actual payments, advances and current outstanding salary kept as distinct measures, optionally beside descriptive activity.",
+        "Complete compensation totals and paginated employee/role breakdowns with separate recognition/payment/current-balance semantics and optional non-causal activity context.",
+        selector=OperationalReportingQueries,
+    )
+    branch_metrics = list(BRANCH_METRIC_SOURCES)
+    add(
+        "get_branch_comparison_report", "branch_comparison",
+        {**optional_period,
+         "branch_ids": {"type": "array", "items": identifier, "minItems": 1, "maxItems": 20, "uniqueItems": True},
+         "all_branches": {"type": "boolean", "default": False},
+         "metrics": {"type": "array", "items": choice(branch_metrics, "Authorized comparable metric."), "minItems": 1, "maxItems": 8, "uniqueItems": True},
+         "ranking_metric": choice(branch_metrics, "One selected metric used for ranking.")},
+        {"selected_metrics": ARRAY_TEXT, "ranking_metric": TEXT, "branches": ARRAY_OBJECT, "combined_totals": OPEN_OBJECT},
+        phase2_docs,
+        "Compare selected period and current-state metrics only across branches independently authorized to the current principal.",
+        "Authorized per-branch metric rows, combined totals and ranking; unauthorized branch identities and inferred differences are never returned.",
+        required=("date_from", "date_to", "metrics"), selector=OperationalReportingQueries,
+    )
+    add(
+        "get_reporting_data_quality", "data_quality",
+        {**optional_period, "example_limit": {"type": "integer", "minimum": 0, "maximum": 20, "default": 10}},
+        {"finding_count": INTEGER, "findings": ARRAY_OBJECT},
+        phase2_docs,
+        "Read-only authorized reporting limitations: incomplete recipe costs, invalid current costs, unknown branch stock, expected draft exclusions and unavailable historical cost snapshots.",
+        "Bounded findings with stable IDs, domain/severity, authorized counts/examples, affected metrics and whether calculation is incomplete or unavailable.",
+        selector=OperationalReportingQueries,
+    )
+
+    analytical_filters = obj({
+        "order_type": order_type, "order_status": order_status,
+        "product_type": choice(["dish", "platter"], "Sold product type."),
+        "product_id": identifier, "product_name": name, "category_id": identifier,
+        "ingredient_id": identifier, "ingredient_name": name,
+        "supplier_id": identifier, "supplier_name": name,
+        "contractor_id": identifier, "contractor_name": name,
+        "employee_role": name,
+        "branch_ids": {"type": "array", "items": identifier, "minItems": 1, "maxItems": 20, "uniqueItems": True},
+    }, required=())
+    metric_ids = list(METRIC_REGISTRY)
+    add(
+        "run_analytical_report", "run",
+        {**optional_period,
+         "metrics": {"type": "array", "items": choice(metric_ids, "Approved metric ID; permissions are checked per metric."), "minItems": 1, "maxItems": 6, "uniqueItems": True},
+         "dimensions": {"type": "array", "items": choice(ALL_DIMENSIONS, "Approved grouping dimension; metric compatibility is validated."), "maxItems": 2, "uniqueItems": True, "default": []},
+         "filters": analytical_filters,
+         "sort": obj({"metric": choice(metric_ids, "Requested metric used for row ordering."),
+                      "direction": {**choice(["asc", "desc"], "Sort direction."), "default": "desc"}}, required=("metric",)),
+         "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
+        {"requested_metrics": ARRAY_TEXT, "dimensions": ARRAY_TEXT, "filters": OPEN_OBJECT,
+         "metric_metadata": ARRAY_OBJECT, "totals": OPEN_OBJECT, "rows": ARRAY_OBJECT,
+         "total_group_count": INTEGER, "returned_group_count": INTEGER, "truncated": BOOLEAN},
+        phase2_docs,
+        "Controlled multi-metric analytical report using the complete approved metric catalogue embedded in this schema; no raw fields, ORM, SQL, code or discovery call.",
+        "Complete totals, bounded grouped rows, truncation status, source/date/permission/coverage metadata and explicit dimensions; independent domains aggregate before key-based combination.",
+        required=("metrics",), selector=AnalyticalReportQueries,
     )
     return tuple(specs)
 

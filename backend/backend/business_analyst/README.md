@@ -35,13 +35,13 @@ The registry and `DocumentRepository.capability_map()` retain expanded schemas.
 Selected-tool synthesis metadata therefore remains expanded, while selection and
 retry requests use the smaller self-contained map. Backend validation uses the
 original registered schemas. See the [Stage 2 report](../../../docs/ai_knowledge/business_analyst_stage2_schema_report.md).
-The production registry contains 146 read-only tools: 13 [Contractors tools](CONTRACTORS.md),
+The production registry contains 155 read-only tools: 13 [Contractors tools](CONTRACTORS.md),
 five [Expenses tools](EXPENSES.md) in Finance, 30
 [Inventory/Procurement tools](INVENTORY_PROCUREMENT.md), 29
 [Menu, Kitchen, Production, Feedback and Sales tools](MENU_KITCHEN_SALES.md), 36
 [Orders, Tables, Reservations and Discounts tools](ORDERS.md), and 26
 [HR and Payroll tools](HR_PAYROLL.md), and seven
-[Phase 1 Financial Reporting tools](REPORTING_PHASE1.md).
+[Phase 1 Financial Reporting tools](REPORTING_PHASE1.md), and nine Phase 2 operational/flexible reporting tools documented in [REPORTING_PHASE2.md](REPORTING_PHASE2.md).
 Dashboard remains documentation-only. Business contracts, handlers, operation
 permission bindings and registration live in `tools.py`. Read-only selectors live
 in `contractors/selectors.py`, `expenses/selectors.py`, `inventory/selectors.py`,

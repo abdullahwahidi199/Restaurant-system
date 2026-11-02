@@ -217,7 +217,7 @@ class FinancialReportingToolTests(ReportingFixture):
 
     def test_seven_tools_register_in_initial_compact_map_with_valid_arguments(self):
         reporting = [tool for tool in definitions() if tool.domain == "reporting"]
-        self.assertEqual(len(reporting), 7)
+        self.assertEqual(len(reporting), 16)
         supplied = self.documents.capability_map(principal_for(self.admin), self.tools)
         domain = next(row for row in supplied["domains"] if row["id"] == "reporting")
         self.assertEqual({row["id"] for row in domain["tools"]}, {tool.id for tool in reporting})
@@ -381,7 +381,7 @@ class FinancialReportingToolTests(ReportingFixture):
         def select(request):
             catalog = expand_input_schemas(json.loads(request["messages"][1]["content"].split("\n", 1)[1]))
             reporting = next(domain for domain in catalog["domains"] if domain["id"] == "reporting")
-            self.assertEqual(len(reporting["tools"]), 7)
+            self.assertEqual(len(reporting["tools"]), 16)
             return batch([], [invocation(
                 "get_financial_performance_report", "report", **self.JAN
             )])

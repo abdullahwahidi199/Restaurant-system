@@ -69,7 +69,7 @@ class ExpenseToolTests(DatabaseFixture):
             binding=principal_for(user).binding, deadline=time.monotonic() + 60)
 
     def test_all_registered_and_five_finance_contracts_match_complete_map(self):
-        self.assertEqual(len(definitions()), 146)
+        self.assertEqual(len(definitions()), 155)
         self.assertEqual(len(expense_definitions()), 5)
         supplied = self.documents.capability_map(self.context.principal, self.registry)
         self.assertEqual(
@@ -224,6 +224,16 @@ class ExpenseToolTests(DatabaseFixture):
                     self.assertTrue(reporting_source_tools(
                         definition.id, {"reconciliation_type": kind}
                     ), kind)
+            elif definition.id == "get_branch_comparison_report":
+                self.assertEqual(
+                    reporting_source_tools(definition.id, {"metrics": ["successful_order_revenue"]}),
+                    ("get_order_sales_summary",),
+                )
+            elif definition.id == "run_analytical_report":
+                self.assertEqual(
+                    reporting_source_tools(definition.id, {"metrics": ["payroll_expense"]}),
+                    ("get_payroll_cost_summary",),
+                )
             else:
                 self.assertTrue(reporting_source_tools(definition.id, {}), definition.id)
 
