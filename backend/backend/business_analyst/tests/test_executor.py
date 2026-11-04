@@ -158,7 +158,9 @@ class ExecutorTests(DatabaseFixture):
     def test_batch_turn_and_document_size_limits_and_malformed_envelopes(self):
         result = self.execute([DOC, OTHER_DOC], limits=replace(Limits(), turn_operations=1))
         self.assertTrue(result["results"][0]["ok"])
-        self.assertEqual(result["results"][1]["error"]["code"], "LIMIT_EXCEEDED")
+        self.assertEqual(len(result["results"]), 1)
+        self.assertEqual(result["limit"]["limit_scope"], "turn")
+        self.assertEqual(result["omitted_operations"], [{"kind": "document", "id": OTHER_DOC}])
         result = self.execute([DOC], limits=replace(Limits(), document_bytes=5))
         self.assertEqual(result["results"][0]["error"]["code"], "OUTPUT_TOO_LARGE")
         executor = BatchExecutor(self.documents, self.registry(), Limits())
@@ -168,10 +170,86 @@ class ExecutorTests(DatabaseFixture):
             result = executor.execute(request, user=self.admin, binding=principal.binding, deadline=time.monotonic() + 1)
             self.assertTrue(result["error"])
 
+    def test_combined_oversized_batch_runs_priority_tools_and_reports_omitted_documents(self):
+        events = []
+        result = self.execute(
+            [DOC, OTHER_DOC],
+            [invocation(invocation_id="first", amount=1),
+             invocation(invocation_id="second", amount=2),
+             invocation(invocation_id="third", amount=3)],
+            limits=replace(Limits(), batch_operations=2),
+            audit=lambda event, metadata: events.append((event, metadata)),
+        )
+        self.assertEqual([item["kind"] for item in result["results"]], ["tool", "tool"])
+        self.assertEqual([item["data"]["output"]["value"] for item in result["results"]], [1, 2])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["omitted_operations"], [
+            {"kind": "document", "id": DOC},
+            {"kind": "document", "id": OTHER_DOC},
+            {"kind": "tool", "id": "test.echo", "invocation_id": "third"},
+        ])
+        self.assertEqual(result["limit"], {
+            "code": "LIMIT_EXCEEDED",
+            "message": "Priority evidence ran within the existing operation budget; the listed operations were omitted.",
+            "requested_operations": 5,
+            "executed_operations": 2,
+            "operation_limit": 2,
+            "limit_scope": "batch",
+        })
+        truncated = next(metadata for event, metadata in events if event == "batch_truncated")
+        self.assertEqual((truncated["requested_operations"], truncated["executed_operations"],
+                          truncated["operation_limit"]), (5, 2, 2))
+        self.assertEqual(sum(event == "operation_finished" for event, _ in events), 2)
+
+    def test_incident_shape_reserves_documentation_within_sixteen_operation_limit(self):
+        tools = [invocation(invocation_id=f"report_{index}", amount=index % 11,
+                            **({"label": "other"} if index >= 11 else {})) for index in range(16)]
+        documents = list(self.documents.catalog)[:13]
+        result = self.execute(documents, tools)
+        self.assertEqual(len(result["results"]), 16)
+        self.assertEqual(sum(item["kind"] == "tool" for item in result["results"]), 14)
+        self.assertEqual(sum(item["kind"] == "document" for item in result["results"]), 2)
+        self.assertTrue(all(item["ok"] for item in result["results"]))
+        self.assertEqual(result["limit"]["requested_operations"], 29)
+        self.assertEqual(result["limit"]["executed_operations"], 16)
+        self.assertEqual(result["limit"]["operation_limit"], 16)
+        self.assertEqual(len(result["omitted_operations"]), 13)
+        self.assertEqual(sum(item["kind"] == "tool" for item in result["omitted_operations"]), 2)
+        self.assertEqual(sum(item["kind"] == "document" for item in result["omitted_operations"]), 11)
+
     def test_duplicate_tool_invocation_ids_are_rejected_independently(self):
         result = self.execute(tools=[invocation(amount=1), invocation(amount=2)])
         self.assertEqual([item["ok"] for item in result["results"]], [True, False])
         self.assertEqual(result["results"][1]["error"]["code"], "INVALID_PARAMETERS")
+
+    def test_exact_successful_operations_are_reused_but_distinct_parameters_execute(self):
+        principal = principal_for(self.admin)
+        executor = BatchExecutor(self.documents, self.registry(definition()), Limits())
+        first = executor.execute({"document_ids": [], "tools": [invocation("test.echo", "first", amount=1)]},
+                                 user=self.admin, binding=principal.binding, deadline=time.monotonic() + 20)
+        duplicate = executor.execute({"document_ids": [], "tools": [invocation("test.echo", "duplicate", amount=1)]},
+                                     user=self.admin, binding=principal.binding, deadline=time.monotonic() + 20)
+        distinct = executor.execute({"document_ids": [], "tools": [invocation("test.echo", "distinct", amount=2)]},
+                                    user=self.admin, binding=principal.binding, deadline=time.monotonic() + 20)
+        self.assertEqual(first["results"][0]["evidence_id"], "b1:0")
+        self.assertEqual(duplicate["results"], [])
+        self.assertEqual(duplicate["deduplicated_operations"], [{
+            "kind": "tool", "id": "test.echo", "invocation_id": "duplicate",
+            "reason": "already_succeeded_in_this_authorized_turn", "reused_evidence_id": "b1:0",
+        }])
+        self.assertEqual(distinct["results"][0]["evidence_id"], "b2:0")
+        self.assertEqual(executor.operation_count, 2)
+
+    def test_context_change_prevents_cached_operation_reuse(self):
+        principal = principal_for(self.admin)
+        executor = BatchExecutor(self.documents, self.registry(definition()), Limits())
+        executor.execute({"document_ids": [], "tools": [invocation(amount=1)]},
+                         user=self.admin, binding=principal.binding, deadline=time.monotonic() + 20)
+        Staff.objects.filter(user=self.admin).update(active_branch=self.second_branch)
+        denied = executor.execute({"document_ids": [], "tools": [invocation(invocation_id="cached", amount=1)]},
+                                  user=self.admin, binding=principal.binding, deadline=time.monotonic() + 20)
+        self.assertEqual(denied["error"]["code"], "PERMISSION_DENIED")
+        self.assertEqual(executor.operation_count, 1)
 
     def test_trusted_context_rejects_anonymous_invalid_profiles_and_superuser_without_scope(self):
         with self.assertRaises(AssistantError):

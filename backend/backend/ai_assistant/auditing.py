@@ -72,10 +72,18 @@ class Trace:
 
     def event(self, event_type, payload, *, status="completed", started_at=None, duration_ms=None,
               model_ordinal=None, tool_call_id="", tool_name=""):
+        if duration_ms is None and isinstance(payload, dict):
+            measured = payload.get("duration_ms")
+            if isinstance(measured, (int, float)) and not isinstance(measured, bool) and measured >= 0:
+                duration_ms = measured
         if event_type == "operation_finished":
             status = "completed" if payload.get("ok") else "failed"
             duration_ms = payload.get("duration_ms")
             tool_name = payload.get("id", "") if payload.get("kind") == "tool" else ""
+        elif event_type == "selector_finished":
+            status = "completed" if payload.get("ok") else "failed"
+            duration_ms = payload.get("duration_ms")
+            tool_name = payload.get("tool_id", "")
         try:
             with transaction.atomic():
                 turn = TurnAudit.objects.select_for_update().get(pk=self.turn.pk, agent_type=self.turn.agent_type)

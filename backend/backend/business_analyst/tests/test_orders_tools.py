@@ -361,6 +361,79 @@ class OrdersToolTests(MenuFixture):
         self.assertEqual(result["successful_order_count"],1)
         self.assertEqual(self.call("get_order_sales_summary",status="pending")["totals"]["successful_order_count"],0)
 
+    def test_october_and_september_sales_are_period_isolated(self):
+        september_before = self.call(
+            "get_order_sales_summary", date_from="2026-09-01", date_to="2026-09-30"
+        )["totals"]
+        september = Order.objects.create(
+            restaurant=self.restaurant, branch=self.branch, order_number=9901,
+            order_type="takeaway", name="Synthetic prior month", status="completed",
+            discount_percent="10", created_by=self.actor,
+        )
+        OrderItem.objects.create(
+            order=september, menu_item=self.data["dishes"]["burger"],
+            quantity=2, price_at_order="50", added_by=self.actor,
+        )
+        Order.objects.filter(pk=september.pk).update(
+            created_at=datetime(2026,9,15,12,0,tzinfo=KABUL)
+        )
+
+        september_totals = self.call(
+            "get_order_sales_summary", date_from="2026-09-01", date_to="2026-09-30"
+        )["totals"]
+        october_totals = self.call(
+            "get_order_sales_summary", date_from="2026-10-01", date_to="2026-10-31"
+        )["totals"]
+        self.assertEqual(
+            september_totals["successful_order_count"],
+            september_before["successful_order_count"] + 1,
+        )
+        self.assertEqual(
+            Decimal(september_totals["successful_order_revenue"]),
+            Decimal(september_before["successful_order_revenue"]) + Decimal("90"),
+        )
+        self.assertGreater(october_totals["successful_order_count"], 1)
+        self.assertNotEqual(
+            october_totals["successful_order_revenue"],
+            september_totals["successful_order_revenue"],
+        )
+
+    def test_sales_summary_query_count_is_constant_for_large_population(self):
+        baseline = self.call(
+            "get_order_sales_summary", date_from="2026-10-01", date_to="2026-10-31"
+        )["totals"]
+        orders = Order.objects.bulk_create([
+            Order(
+                restaurant=self.restaurant, branch=self.branch, order_number=10000 + index,
+                order_type="takeaway", name="Synthetic load", status="completed",
+                discount_percent="0", created_by=self.actor,
+            )
+            for index in range(1000)
+        ], batch_size=250)
+        OrderItem.objects.bulk_create([
+            OrderItem(
+                order=order, menu_item=self.data["dishes"]["burger"],
+                quantity=2, price_at_order="10", added_by=self.actor,
+            )
+            for order in orders
+        ], batch_size=250)
+        Order.objects.filter(pk__in=[order.pk for order in orders]).update(
+            created_at=datetime(2026,10,20,12,0,tzinfo=KABUL)
+        )
+
+        with CaptureQueriesContext(connection) as queries:
+            loaded = self.call(
+                "get_order_sales_summary", date_from="2026-10-01", date_to="2026-10-31"
+            )["totals"]
+        self.assertEqual(
+            loaded["successful_order_count"], baseline["successful_order_count"] + 1000
+        )
+        self.assertEqual(
+            Decimal(loaded["successful_order_revenue"]),
+            Decimal(baseline["successful_order_revenue"]) + Decimal("20000"),
+        )
+        self.assertLessEqual(len(queries), 12)
+
     def test_order_food_and_existing_menu_sales_reconcile_with_disclosed_rounding(self):
         whole=self.call("get_order_sales_summary",date="2026-10-10")["totals"]
         menu=self.call("get_menu_sales_summary",date="2026-10-10")["totals"]

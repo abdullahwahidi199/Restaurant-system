@@ -14,7 +14,7 @@ dashboard tool, or additional model-provider request was added.
 | `get_financial_obligations_report` | Current supplier, contractor and approved salary debt |
 | `get_financial_cash_activity_report` | Sales inflow proxy versus recorded/assumed outflows |
 | `get_profit_trend_report` | Daily, Monday-weekly or monthly estimated profit |
-| `compare_reporting_periods` | Compatible metrics across two explicit periods |
+| `compare_reporting_periods` | Compatible financial metrics plus successful-order revenue, count and average across two explicit periods |
 | `get_business_reconciliation_report` | Focused explanation of related totals that differ |
 
 All tools use the trusted active branch. The current Business Analyst principal
@@ -77,11 +77,11 @@ byte loader limit.
 ```
 
 ```json
-{"tool_id":"compare_reporting_periods","parameters":{"period_a_date_from":"2026-02-01","period_a_date_to":"2026-02-28","period_b_date_from":"2026-01-01","period_b_date_to":"2026-01-31","metrics":["successful_order_revenue"]}}
+{"tool_id":"compare_reporting_periods","parameters":{"period_a_date_from":"2026-02-01","period_a_date_to":"2026-02-28","period_b_date_from":"2026-01-01","period_b_date_to":"2026-01-31","metrics":["successful_order_revenue","successful_order_count","average_successful_order_value"]}}
 ```
 
 ```json
-{"metric":"successful_order_revenue","period_a_value":"0.00","period_b_value":"248.00","absolute_difference":"248.00","percentage_change":null,"direction":"increase"}
+{"comparisons":[{"metric":"successful_order_revenue","unit":"AFN","period_a_value":"0.00","period_b_value":"248.00","absolute_difference":"248.00","percentage_change":null,"direction":"increase"},{"metric":"successful_order_count","unit":"count","period_a_value":0,"period_b_value":2,"absolute_difference":2,"percentage_change":null,"direction":"increase"},{"metric":"average_successful_order_value","unit":"AFN","period_a_value":"0.00","period_b_value":"124.00","absolute_difference":"124.00","percentage_change":null,"direction":"increase"}]}
 ```
 
 ```json

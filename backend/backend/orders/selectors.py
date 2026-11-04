@@ -136,6 +136,47 @@ def order_annotations(qs):
         _reservation_units=F("_reservation_cents") * (Value(10000) - F("_percent_units")))
 
 
+def order_charge_annotations(qs):
+    """Annotate only per-order non-food charges.
+
+    Summary aggregates combine these values with one set-based OrderItem
+    aggregate.  This avoids expanding the same correlated line subquery for
+    every total and breakdown while preserving ``order_annotations`` semantics.
+    """
+    hours = integer((F("reservation__duration_minutes") + Value(59)) / Value(60))
+    qs = qs.annotate(
+        _reservation_cents=Case(
+            When(
+                reservation__reservation_type__in=("fee", "prepaid"),
+                then=hours * cents(F("reservation__table__price_per_hour")),
+            ),
+            default=Value(0),
+            output_field=BigIntegerField(),
+        ),
+        _delivery_cents=Case(
+            When(order_type="delivery", then=cents(F("delivery_fee"))),
+            default=Value(0),
+            output_field=BigIntegerField(),
+        ),
+        _percent_units=cents(F("discount_percent")),
+    ).annotate(_extra_cents=F("_reservation_cents") + F("_delivery_cents"))
+    return qs.annotate(
+        _extra_discount_units=F("_extra_cents") * F("_percent_units"),
+        _extra_value_units=F("_extra_cents") * (Value(10000) - F("_percent_units")),
+        _delivery_value_units=F("_delivery_cents") * (Value(10000) - F("_percent_units")),
+        _reservation_value_units=F("_reservation_cents") * (Value(10000) - F("_percent_units")),
+    )
+
+
+def line_financial_annotations(qs):
+    """Annotate saved/fallback line value using its parent order discount."""
+    qs = line_annotations(qs).annotate(_order_percent_units=cents(F("order__discount_percent")))
+    return qs.annotate(
+        _line_discount_units=F("_line_cents") * F("_order_percent_units"),
+        _line_value_units=F("_line_cents") * (Value(10000) - F("_order_percent_units")),
+    )
+
+
 def amount(units, divisor=SCALE):
     return Decimal(units or 0) / divisor
 
@@ -410,25 +451,205 @@ class OrdersQueries:
         return {**self.meta(), "item": self.line_record(line)}
 
     def metrics(self, qs):
-        raw = qs.aggregate(count=Count("pk"), success=Count("pk", filter=Q(status__in=SUCCESS)),
-            cancelled=Count("pk", filter=Q(status="cancelled")), value=sum_or_zero("_value_units"),
-            revenue=sum_or_zero("_value_units", filter=Q(status__in=SUCCESS)),
-            food=sum_or_zero("_food_units", filter=Q(status__in=SUCCESS)),
-            delivery=sum_or_zero("_delivery_units", filter=Q(status__in=SUCCESS)),
-            reservation=sum_or_zero("_reservation_units", filter=Q(status__in=SUCCESS)),
-            discount=sum_or_zero("_discount_units"), success_discount=sum_or_zero("_discount_units", filter=Q(status__in=SUCCESS)),
-            item_subtotal=sum_or_zero("_item_cents"), reservation_charge=sum_or_zero("_reservation_cents"), delivery_charge=sum_or_zero("_delivery_cents"),
-            lines=sum_or_zero("_line_count"), units=sum_or_zero("_units"), all_lines=sum_or_zero("_all_line_count"), all_units=sum_or_zero("_all_units"),
-            fallback=sum_or_zero("_fallback_lines"), invalid_percent=Count("pk", filter=Q(discount_percent__lt=0) | Q(discount_percent__gt=100)))
-        return {"order_count": raw["count"], "successful_order_count": raw["success"], "cancelled_order_count": raw["cancelled"],
-            "all_status_calculated_value": amount(raw["value"]), "successful_order_revenue": amount(raw["revenue"]),
-            "average_successful_order_value": average(amount(raw["revenue"]), raw["success"]) if raw["success"] else ZERO,
-            "successful_food_revenue": amount(raw["food"]), "successful_delivery_revenue": amount(raw["delivery"]),
-            "successful_reservation_revenue": amount(raw["reservation"]), "calculated_discount": amount(raw["discount"]),
-            "successful_discount": amount(raw["success_discount"]), "item_subtotal": amount(raw["item_subtotal"], Decimal(100)),
-            "reservation_charge": amount(raw["reservation_charge"], Decimal(100)), "delivery_charge": amount(raw["delivery_charge"], Decimal(100)),
-            "non_cancelled_line_count": raw["lines"], "non_cancelled_quantity": raw["units"], "all_line_count": raw["all_lines"],
-            "all_quantity": raw["all_units"], "legacy_price_fallback_line_count": raw["fallback"], "invalid_discount_percentage_count": raw["invalid_percent"]}
+        # ``order_annotations`` is ideal for record pages, but aggregating it
+        # caused Django/PostgreSQL to repeat its correlated line subquery for
+        # every selected metric.  Restrict the trusted cohort once, then combine
+        # one order-charge aggregate with one line aggregate.  The calculation
+        # remains algebraically identical to Order.get_total().
+        cohort = Order.objects.filter(pk__in=qs.order_by().values("pk"))
+        order_raw = order_charge_annotations(cohort).aggregate(
+            count=Count("pk"),
+            success=Count("pk", filter=Q(status__in=SUCCESS)),
+            cancelled=Count("pk", filter=Q(status="cancelled")),
+            extra_value=sum_or_zero("_extra_value_units"),
+            success_extra_value=sum_or_zero("_extra_value_units", filter=Q(status__in=SUCCESS)),
+            success_delivery=sum_or_zero("_delivery_value_units", filter=Q(status__in=SUCCESS)),
+            success_reservation=sum_or_zero("_reservation_value_units", filter=Q(status__in=SUCCESS)),
+            extra_discount=sum_or_zero("_extra_discount_units"),
+            success_extra_discount=sum_or_zero("_extra_discount_units", filter=Q(status__in=SUCCESS)),
+            reservation_charge=sum_or_zero("_reservation_cents"),
+            delivery_charge=sum_or_zero("_delivery_cents"),
+            invalid_percent=Count("pk", filter=Q(discount_percent__lt=0) | Q(discount_percent__gt=100)),
+        )
+        line_raw = line_financial_annotations(
+            OrderItem.objects.filter(order_id__in=cohort.values("pk"))
+        ).aggregate(
+            value=sum_or_zero("_line_value_units", filter=~Q(status="cancelled")),
+            revenue=sum_or_zero(
+                "_line_value_units", filter=~Q(status="cancelled") & Q(order__status__in=SUCCESS)
+            ),
+            discount=sum_or_zero("_line_discount_units", filter=~Q(status="cancelled")),
+            success_discount=sum_or_zero(
+                "_line_discount_units", filter=~Q(status="cancelled") & Q(order__status__in=SUCCESS)
+            ),
+            item_subtotal=sum_or_zero("_line_cents", filter=~Q(status="cancelled")),
+            lines=Count("pk", filter=~Q(status="cancelled")),
+            units=sum_or_zero("quantity", filter=~Q(status="cancelled")),
+            all_lines=Count("pk"),
+            all_units=sum_or_zero("quantity"),
+            fallback=Count("pk", filter=Q(price_at_order__isnull=True) & ~Q(status="cancelled")),
+        )
+        value = line_raw["value"] + order_raw["extra_value"]
+        revenue = line_raw["revenue"] + order_raw["success_extra_value"]
+        discount = line_raw["discount"] + order_raw["extra_discount"]
+        success_discount = line_raw["success_discount"] + order_raw["success_extra_discount"]
+        return {"order_count": order_raw["count"], "successful_order_count": order_raw["success"], "cancelled_order_count": order_raw["cancelled"],
+            "all_status_calculated_value": amount(value), "successful_order_revenue": amount(revenue),
+            "average_successful_order_value": average(amount(revenue), order_raw["success"]) if order_raw["success"] else ZERO,
+            "successful_food_revenue": amount(line_raw["revenue"]), "successful_delivery_revenue": amount(order_raw["success_delivery"]),
+            "successful_reservation_revenue": amount(order_raw["success_reservation"]), "calculated_discount": amount(discount),
+            "successful_discount": amount(success_discount), "item_subtotal": amount(line_raw["item_subtotal"], Decimal(100)),
+            "reservation_charge": amount(order_raw["reservation_charge"], Decimal(100)), "delivery_charge": amount(order_raw["delivery_charge"], Decimal(100)),
+            "non_cancelled_line_count": line_raw["lines"], "non_cancelled_quantity": line_raw["units"], "all_line_count": line_raw["all_lines"],
+            "all_quantity": line_raw["all_units"], "legacy_price_fallback_line_count": line_raw["fallback"], "invalid_discount_percentage_count": order_raw["invalid_percent"]}
+
+    @staticmethod
+    def _sales_cell(status, order_type):
+        return {"status": status, "order_type": order_type, "order_count": 0,
+            "extra_value": 0, "delivery": 0, "reservation": 0, "discount": 0,
+            "reservation_charge": 0, "delivery_charge": 0, "invalid_percent": 0,
+            "line_value": 0, "line_discount": 0, "item_subtotal": 0,
+            "lines": 0, "units": 0, "all_lines": 0, "all_units": 0, "fallback": 0}
+
+    @classmethod
+    def _rollup_sales_cells(cls, cells, **dimensions):
+        result = cls._sales_cell(dimensions.get("status"), dimensions.get("order_type"))
+        for cell in cells:
+            if any(cell[key] != value for key, value in dimensions.items()):
+                continue
+            for key in result:
+                if key not in {"status", "order_type"}:
+                    result[key] += cell[key]
+        return result
+
+    @staticmethod
+    def _sales_metrics_from_cell(cell):
+        revenue_units = cell["line_value"] + cell["extra_value"]
+        discount_units = cell["line_discount"] + cell["discount"]
+        count = cell["order_count"]
+        revenue = amount(revenue_units)
+        return {"order_count": count, "successful_order_count": count, "cancelled_order_count": 0,
+            "all_status_calculated_value": revenue, "successful_order_revenue": revenue,
+            "average_successful_order_value": average(revenue, count) if count else ZERO,
+            "successful_food_revenue": amount(cell["line_value"]), "successful_delivery_revenue": amount(cell["delivery"]),
+            "successful_reservation_revenue": amount(cell["reservation"]), "calculated_discount": amount(discount_units),
+            "successful_discount": amount(discount_units), "item_subtotal": amount(cell["item_subtotal"], Decimal(100)),
+            "reservation_charge": amount(cell["reservation_charge"], Decimal(100)), "delivery_charge": amount(cell["delivery_charge"], Decimal(100)),
+            "non_cancelled_line_count": cell["lines"], "non_cancelled_quantity": cell["units"], "all_line_count": cell["all_lines"],
+            "all_quantity": cell["all_units"], "legacy_price_fallback_line_count": cell["fallback"],
+            "invalid_discount_percentage_count": cell["invalid_percent"]}
+
+    def _list_page(self, rows, *, page_key="page"):
+        number, size = self.p.get(page_key, self.p.get("page", 1)), self.p.get("page_size", 10)
+        start = (number - 1) * size
+        return {"results": rows[start:start + size],
+            "pagination": {"page": number, "page_size": size, "total": len(rows), "has_more": number * size < len(rows)}}
+
+    def sales_summary(self, qs):
+        """Set-based successful-sales summary without repeated per-order subqueries."""
+        cohort = Order.objects.filter(pk__in=qs.order_by().values("pk"))
+        order_groups = order_charge_annotations(cohort).order_by().values("status", "order_type").annotate(
+            order_count=Count("pk"), extra_value=sum_or_zero("_extra_value_units"),
+            delivery=sum_or_zero("_delivery_value_units"), reservation=sum_or_zero("_reservation_value_units"),
+            discount=sum_or_zero("_extra_discount_units"), reservation_charge=sum_or_zero("_reservation_cents"),
+            delivery_charge=sum_or_zero("_delivery_cents"),
+            invalid_percent=Count("pk", filter=Q(discount_percent__lt=0) | Q(discount_percent__gt=100)),
+        )
+        line_groups = line_financial_annotations(
+            OrderItem.objects.filter(order_id__in=cohort.values("pk"))
+        ).order_by().values("order__status", "order__order_type").annotate(
+            line_value=sum_or_zero("_line_value_units", filter=~Q(status="cancelled")),
+            line_discount=sum_or_zero("_line_discount_units", filter=~Q(status="cancelled")),
+            item_subtotal=sum_or_zero("_line_cents", filter=~Q(status="cancelled")),
+            lines=Count("pk", filter=~Q(status="cancelled")),
+            units=sum_or_zero("quantity", filter=~Q(status="cancelled")),
+            all_lines=Count("pk"), all_units=sum_or_zero("quantity"),
+            fallback=Count("pk", filter=Q(price_at_order__isnull=True) & ~Q(status="cancelled")),
+        )
+        cells = {}
+        for row in order_groups:
+            key = (row["status"], row["order_type"])
+            cell = cells.setdefault(key, self._sales_cell(*key))
+            for field in ("order_count", "extra_value", "delivery", "reservation", "discount",
+                          "reservation_charge", "delivery_charge", "invalid_percent"):
+                cell[field] = row[field]
+        for row in line_groups:
+            key = (row["order__status"], row["order__order_type"])
+            cell = cells.setdefault(key, self._sales_cell(*key))
+            for field in ("line_value", "line_discount", "item_subtotal", "lines", "units",
+                          "all_lines", "all_units", "fallback"):
+                cell[field] = row[field]
+        cells = list(cells.values())
+        total_cell = self._rollup_sales_cells(cells)
+        totals = self._sales_metrics_from_cell(total_cell)
+
+        total_orders = totals["order_count"]
+        def group_row(key, cell):
+            values = self._sales_metrics_from_cell(cell)
+            return {"key": key, "reference": None, "order_count": values["order_count"],
+                "percentage": average(Decimal(values["order_count"]) * 100, total_orders),
+                "successful_order_count": values["successful_order_count"], "cancelled_order_count": 0,
+                "quantity": values["non_cancelled_quantity"],
+                "all_status_calculated_value": values["all_status_calculated_value"],
+                "successful_order_revenue": values["successful_order_revenue"],
+                "average_successful_order_value": values["average_successful_order_value"],
+                "successful_delivery_revenue": values["successful_delivery_revenue"],
+                "successful_reservation_revenue": values["successful_reservation_revenue"]}
+
+        statuses = sorted({cell["status"] for cell in cells}, key=lambda value: str(value))
+        types = sorted({cell["order_type"] for cell in cells}, key=lambda value: str(value))
+        by_status = self._list_page([
+            group_row(str(key) if key is not None else "unassigned", self._rollup_sales_cells(cells, status=key))
+            for key in statuses
+        ])
+        by_type = self._list_page([
+            group_row(str(key) if key is not None else "unassigned", self._rollup_sales_cells(cells, order_type=key))
+            for key in types
+        ], page_key="types_page")
+        cross_rows = []
+        for cell in sorted(cells, key=lambda value: (str(value["order_type"]), str(value["status"]))):
+            values = self._sales_metrics_from_cell(cell)
+            cross_rows.append({"status": cell["status"], "order_type": cell["order_type"],
+                "order_count": values["order_count"], "quantity": values["non_cancelled_quantity"],
+                "all_status_calculated_value": values["all_status_calculated_value"],
+                "successful_order_revenue": values["successful_order_revenue"]})
+        cross = self._list_page(cross_rows, page_key="status_types_page")
+
+        group = self.p.get("group_by", "day")
+        trunc_class = {"day": TruncDay, "week": TruncWeek, "month": TruncMonth}[group]
+        trend_orders = order_charge_annotations(cohort).annotate(
+            bucket=trunc_class("created_at", tzinfo=KABUL)
+        ).order_by().values("bucket").annotate(
+            count=Count("pk"), extra_value=sum_or_zero("_extra_value_units")
+        )
+        trend_number = self.p.get("trends_page", self.p.get("page", 1))
+        trend_size = self.p.get("page_size", 10)
+        trend_total = trend_orders.count()
+        offset = (trend_number - 1) * trend_size
+        trend_order_rows = list(trend_orders.order_by("bucket")[offset:offset + trend_size])
+        buckets = [row["bucket"] for row in trend_order_rows]
+        trend_lines = {}
+        if buckets:
+            rows = line_financial_annotations(
+                OrderItem.objects.filter(order_id__in=cohort.values("pk"))
+            ).annotate(bucket=trunc_class("order__created_at", tzinfo=KABUL)).filter(
+                bucket__in=buckets
+            ).order_by().values("bucket").annotate(
+                value=sum_or_zero("_line_value_units", filter=~Q(status="cancelled"))
+            )
+            trend_lines = {row["bucket"]: row["value"] for row in rows}
+        trend_rows = [{"period": row["bucket"].date(), "order_count": row["count"],
+                       "successful_order_revenue": amount(row["extra_value"] + trend_lines.get(row["bucket"], 0))}
+                      for row in trend_order_rows]
+        trends = {"group_by": group, "results": trend_rows,
+            "pagination": {"page": trend_number, "page_size": trend_size, "total": trend_total,
+                           "has_more": trend_number * trend_size < trend_total}}
+
+        return {**self.meta(), "totals": totals, "by_status": by_status,
+            "status_type_groups": cross, "by_type": by_type, "trends": trends,
+            "excluded_unsafe_order_count_in_period": dated(
+                self.raw_orders.exclude(pk__in=self.orders.values("pk")), "created_at", self.p
+            ).count()}
 
     def groups(self, qs, key, *, page_key="page", reference=False):
         groups = qs.order_by().values(key).annotate(order_count=Count("pk"),
@@ -467,6 +688,7 @@ class OrdersQueries:
         qs = self.order_queryset()
         if self.operation == "get_order_sales_summary":
             qs = qs.filter(status__in=SUCCESS)
+            return self.sales_summary(qs)
         cross = qs.values("status", "order_type").annotate(count=Count("pk"), quantity=sum_or_zero("_units"),
             value=sum_or_zero("_value_units"), revenue=sum_or_zero("_value_units", filter=Q(status__in=SUCCESS)))
         return {**self.meta(), "totals": self.metrics(qs), "by_status": self.groups(qs, "status"),

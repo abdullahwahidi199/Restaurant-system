@@ -86,6 +86,15 @@ class FinancialReportingQueries:
         "estimated_net_profit",
         "estimated_net_profit_margin",
     )
+    ORDER_COMPARISON_METRICS = (
+        "successful_order_count",
+        "average_successful_order_value",
+    )
+    SALES_COMPARISON_METRICS = (
+        "successful_order_revenue",
+        *ORDER_COMPARISON_METRICS,
+    )
+    COMPARISON_METRICS = METRICS + ORDER_COMPARISON_METRICS
 
     def __init__(self, *, principal, operation, parameters):
         self.principal = principal
@@ -472,9 +481,63 @@ class FinancialReportingQueries:
 
         return {
             "metrics": metrics,
+            # Internal authoritative Orders values used by period comparison.
+            # Keep them separate so the financial-performance output contract
+            # does not acquire unrelated count/average fields.
+            "order_metrics": {
+                "successful_order_revenue": revenue,
+                "successful_order_count": order_metrics["successful_order_count"],
+                "average_successful_order_value": money(
+                    order_metrics["average_successful_order_value"]
+                ),
+            },
             "coverage": coverage,
             "breakdowns": breakdowns,
             "groups": groups,
+        }
+
+    def _order_comparison_metrics(self, start, end):
+        """Return only authoritative Orders values for a sales-only comparison."""
+        parameters = self._params(start, end)
+        query = OrdersQueries(
+            principal=self.principal,
+            operation="get_order_sales_summary",
+            parameters=parameters,
+        )
+        rows = query.order_queryset().filter(status__in=SUCCESS)
+        metrics = query.metrics(rows)
+        excluded = query.raw_orders.filter(
+            created_at__date__gte=start, created_at__date__lte=end
+        ).exclude(pk__in=query.orders.values("pk")).count()
+        warnings = [
+            "Cost and profit coverage was not evaluated because only successful-order sales metrics were requested."
+        ]
+        if excluded:
+            warnings.append(
+                "Unsafe cross-scope order relations were excluded from every order-derived value."
+            )
+        return {
+            "metrics": {},
+            "order_metrics": {
+                "successful_order_revenue": money(metrics["successful_order_revenue"]),
+                "successful_order_count": metrics["successful_order_count"],
+                "average_successful_order_value": money(
+                    metrics["average_successful_order_value"]
+                ),
+            },
+            "coverage": {
+                "sold_line_count": metrics["non_cancelled_line_count"],
+                "uncosted_sold_line_count": None,
+                "missing_recipe_product_count": None,
+                "inconsistent_recipe_count": None,
+                "invalid_platter_component_count": None,
+                "cogs_complete": None,
+                "waste_cost_complete": None,
+                "profit_estimate_complete": None,
+                "excluded_unsafe_order_count": excluded,
+                "legacy_price_fallback_line_count": metrics["legacy_price_fallback_line_count"],
+                "warnings": warnings,
+            },
         }
 
     def performance(self):
@@ -753,14 +816,23 @@ class FinancialReportingQueries:
         a_start, a_end = self._range("period_a_")
         b_start, b_end = self._range("period_b_")
         selected = self.p.get("metrics") or list(self.METRICS)
-        if any(key not in self.METRICS for key in selected):
+        if any(key not in self.COMPARISON_METRICS for key in selected):
             raise ReportingQueryError("INVALID_PARAMETERS")
-        a = self._financial_metrics(a_start, a_end, breakdown_limit=0)
-        b = self._financial_metrics(b_start, b_end, breakdown_limit=0)
+        sales_only = all(key in self.SALES_COMPARISON_METRICS for key in selected)
+        fetch = self._order_comparison_metrics if sales_only else (
+            lambda start, end: self._financial_metrics(start, end, breakdown_limit=0)
+        )
+        a, b = fetch(a_start, a_end), fetch(b_start, b_end)
         rows = []
         for key in selected:
-            av, bv = a["metrics"][key], b["metrics"][key]
-            difference = None if av is None or bv is None else money(bv - av)
+            source = "order_metrics" if key in self.SALES_COMPARISON_METRICS else "metrics"
+            av, bv = a[source][key], b[source][key]
+            if av is None or bv is None:
+                difference = None
+            elif key == "successful_order_count":
+                difference = bv - av
+            else:
+                difference = money(bv - av)
             change = None if difference is None or av == 0 else percent(difference, abs(av))
             direction = "undefined" if difference is None else "increase" if difference > 0 else "decrease" if difference < 0 else "unchanged"
             notes = []
@@ -772,7 +844,7 @@ class FinancialReportingQueries:
                 notes.append("Percentage change is undefined because Period A is zero.")
             rows.append({
                 "metric": key,
-                "unit": "percent" if "margin" in key else "AFN",
+                "unit": "count" if key == "successful_order_count" else "percent" if "margin" in key else "AFN",
                 "period_a_value": av,
                 "period_b_value": bv,
                 "absolute_difference": difference,
@@ -780,12 +852,22 @@ class FinancialReportingQueries:
                 "direction": direction,
                 "coverage_notes": notes,
             })
-        return {
-            **self._meta(
+        limitations = [
+            "Current outstanding liabilities are intentionally not comparable period metrics."
+        ]
+        if sales_only:
+            limitations.append(
+                "Cost and profit sources were not queried for this sales-only comparison."
+            )
+        metadata = self._meta(
                 "period_comparison",
                 date_basis="Two independent inclusive Kabul periods using identical source-specific recognition rules.",
-                limitations=("Current outstanding liabilities are intentionally not comparable period metrics.",),
-            ),
+                limitations=limitations,
+            )
+        if sales_only:
+            metadata["calculation_basis"] = [metadata["calculation_basis"][0]]
+        return {
+            **metadata,
             "period_a": {"date_from": a_start, "date_to": a_end},
             "period_b": {"date_from": b_start, "date_to": b_end},
             "comparisons": rows,

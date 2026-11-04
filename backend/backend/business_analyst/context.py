@@ -1,6 +1,6 @@
 """Reuse the existing server-side staff resolver, never request/model scope claims."""
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from django.db import DatabaseError
 from ai_assistant.errors import AssistantError
@@ -34,6 +34,10 @@ def principal_for(user):
 class ToolContext:
     principal: object
     deadline: float
+    # Mutable contents are intentional: tool wrappers report safe timings to
+    # the executor, which persists them only after leaving the read-only SQL
+    # guard. The authorization identity and deadline remain immutable.
+    diagnostics: dict = field(default_factory=dict, compare=False, repr=False)
 
     def check_deadline(self):
         if time.monotonic() >= self.deadline:

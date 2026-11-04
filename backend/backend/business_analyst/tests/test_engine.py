@@ -12,6 +12,7 @@ from users.models import Staff
 
 from business_analyst.config import Limits
 from business_analyst.context import principal_for
+from business_analyst.context_budget import ContextAssessment
 from business_analyst.engine import Engine
 from business_analyst.registry import production_registry
 from .helpers import DOC, OTHER_DOC, DatabaseFixture, batch, definition, final, invocation
@@ -104,6 +105,39 @@ class EngineTests(DatabaseFixture):
         self.assertEqual(result.sources, [])
         self.assertEqual(len(provider.requests), 1)
         self.assertFalse(any(event == "batch_started" for event, _ in events))
+
+    def test_verified_evidence_has_deterministic_partial_fallback_when_no_synthesis_context_fits(self):
+        fits = ContextAssessment(1000, 900, 400, 128000, 2400, 4096, 121504, 384000, True)
+        blocked = ContextAssessment(400000, 399000, 140000, 128000, 2400, 4096, 121504, 384000, False)
+        with patch("business_analyst.engine.assess_context", side_effect=[fits, blocked, blocked, blocked]):
+            result, provider, events = self.execute_engine(
+                [batch([], [invocation(amount=3)])], registry=self.registry(definition()))
+        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(result.kind, "answer")
+        self.assertEqual(result.sources[0]["tool_id"], "test.echo")
+        self.assertIn('"value":3', result.content)
+        self.assertTrue(any(event == "partial_completion" for event, _ in events))
+
+    def test_low_remaining_operation_budget_is_reserved_for_synthesis(self):
+        calls = [invocation(invocation_id=f"echo_{value}", amount=value) for value in range(4)]
+
+        def synthesis(request):
+            self.assertEqual((request["tools"], request["tool_choice"]), ([], "none"))
+            return final("The supported portion is ready.", citations=["b1:0"])
+
+        limits = replace(
+            Limits(), batch_operations=4, turn_operations=5,
+            synthesis_operation_reserve=1,
+        )
+        result, provider, events = self.execute_engine(
+            [batch([], calls), synthesis], limits=limits,
+            registry=self.registry(definition()),
+        )
+        self.assertEqual(len(provider.requests), 2)
+        self.assertEqual(result.sources[0]["tool_id"], "test.echo")
+        final_budget = [metadata for event, metadata in events if event == "context_budget"][-1]
+        self.assertEqual(final_budget["compaction_reason"],
+                         "remaining_operation_budget_reserved_for_synthesis")
 
     def test_reasoning_configuration_is_reused_and_transient_reasoning_is_replayed_for_tool_protocol(self):
         first = replace(batch(), reasoning_content="transient provider protocol state")

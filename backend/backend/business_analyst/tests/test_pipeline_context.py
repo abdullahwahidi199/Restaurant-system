@@ -1,5 +1,6 @@
 """Request-boundary regressions; no paid provider calls."""
 import json
+from dataclasses import replace
 
 import httpx
 from django.test import override_settings
@@ -27,13 +28,66 @@ def maps(request):
 
 
 class PipelineContextTests(DatabaseFixture):
-    def run_engine(self, responses, *, history=(), registry=None):
+    def run_engine(self, responses, *, history=(), registry=None, limits=None):
         provider = ScriptedProvider(responses)
         registry = registry or production_registry(self.documents)
-        answer = Engine(provider, self.documents, registry, Limits()).run(
+        answer = Engine(provider, self.documents, registry, limits or Limits()).run(
             user=self.admin, question="Explain sales and current figures.", principal=principal_for(self.admin),
             request_id="context-regression", history=history)
         return answer, provider.requests
+
+    def test_combined_oversized_selection_runs_priority_tool_and_reports_omissions(self):
+        registry = self.registry(definition())
+
+        def answer(request):
+            result = json.loads(request["messages"][-1]["content"])
+            self.assertTrue(result["partial"])
+            self.assertEqual(result["limit"], {
+                "code": "LIMIT_EXCEEDED",
+                "message": "Priority evidence ran within the existing operation budget; the listed operations were omitted.",
+                "requested_operations": 3,
+                "executed_operations": 1,
+                "operation_limit": 1,
+                "limit_scope": "batch",
+            })
+            self.assertEqual(result["omitted_operations"], [
+                {"kind": "document", "id": DOC},
+                {"kind": "document", "id": OTHER_DOC},
+            ])
+            self.assertEqual(result["results"][0]["data"]["output"]["value"], 3)
+            return final("The priority report completed. Two supporting documents were omitted because the batch limit is one.",
+                         citations=["b1:0"])
+
+        response, requests = self.run_engine(
+            [batch([DOC, OTHER_DOC], [invocation(amount=3)]), answer],
+            registry=registry, limits=replace(Limits(), batch_operations=1),
+        )
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(response.sources[0]["tool_id"], "test.echo")
+        self.assertIn("If a batch result is marked partial", requests[1]["messages"][0]["content"])
+        # Omitted documentation can still justify a bounded continuation, so the
+        # catalogue remains available while the same second call may synthesize.
+        self.assertEqual(len(maps(requests[1])), 1)
+
+    def test_partial_batch_audit_counts_only_executed_operations(self):
+        provider = ScriptedProvider([
+            batch([DOC, OTHER_DOC], [invocation(amount=3)]),
+            final("The priority report completed; two documents were omitted by the batch limit.", citations=["b1:0"]),
+        ])
+        response = ConversationService(
+            provider=provider,
+            documents=self.documents,
+            registry=self.registry(definition()),
+            limits=replace(Limits(), batch_operations=1),
+        ).reply(user=self.admin, question="Run the priority report and identify omitted work.")
+        turn = TurnAudit.objects.get(pk=response["request_id"])
+        self.assertEqual((turn.model_calls, turn.batches, turn.operations), (2, 1, 1))
+        truncated = read_blob(turn.events.get(event_type="batch_truncated").payload)
+        self.assertEqual((truncated["requested_operations"], truncated["executed_operations"],
+                          truncated["operation_limit"]), (3, 1, 1))
+        retrieval = read_blob(turn.events.get(event_type="retrieval_finished").payload)
+        self.assertEqual(retrieval["error_code"], "LIMIT_EXCEEDED")
+        self.assertEqual(response["message"]["sources"][0]["tool_id"], "test.echo")
 
     def test_synthesis_removes_only_server_map_and_preserves_history_rules_and_evidence(self):
         # A user's text resembling the map must never be deleted by content matching.
@@ -63,12 +117,12 @@ class PipelineContextTests(DatabaseFixture):
         self.assertEqual(synthesis["tools"], initial["tools"])
         self.assertEqual(synthesis["tool_choice"], "auto")
 
-    def test_selection_errors_and_partial_failures_keep_complete_catalog(self):
+    def test_selection_errors_restore_catalog_then_success_moves_to_synthesis(self):
         for first in (batch(["invalid_id"]), batch([DOC, "invalid_id"])):
             with self.subTest(first=first):
                 _, requests = self.run_engine([first, batch([OTHER_DOC], call_id="retry"), final(citations=["b2:0"])])
-                self.assertEqual([len(maps(r)) for r in requests], [1, 1, 1])
-                self.assertTrue(all(maps(r)[0] == maps(requests[0])[0] for r in requests))
+                self.assertEqual([len(maps(r)) for r in requests], [1, 1, 0])
+                self.assertEqual(maps(requests[1]), maps(requests[0]))
 
     def test_additional_retrieval_remains_available_and_restores_map_without_extra_call(self):
         _, requests = self.run_engine([batch(), batch([OTHER_DOC], call_id="additional"),
@@ -109,7 +163,9 @@ class PipelineContextTests(DatabaseFixture):
             return batch([], [invocation("get_contractor_summary", "summary")], call_id="summary_call")
         _, requests = self.run_engine([batch([], [invocation("list_contractors", "resolve")]), select_summary,
                                        final(citations=["b2:0"])])
-        self.assertEqual([len(maps(r)) for r in requests], [1, 1, 1])
+        # The map is retained for the different-tool selection, then omitted
+        # once that complete summary succeeds and synthesis can begin.
+        self.assertEqual([len(maps(r)) for r in requests], [1, 1, 0])
 
     def test_followup_has_fresh_complete_selection_and_preserves_history_in_synthesis(self):
         provider = ScriptedProvider([batch(), final(), batch([OTHER_DOC], call_id="followup"), final()])

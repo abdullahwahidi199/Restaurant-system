@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -28,6 +28,17 @@ def final(content="Sales are order values, not verified cash collections or prof
 
 def invocation(identity="test.echo", invocation_id="echo_1", **parameters):
     return {"invocation_id": invocation_id, "tool_id": identity, "parameters": parameters}
+
+
+def evidence_batches(request):
+    """Read either continuation tool messages or compact final-synthesis evidence."""
+    batches = [json.loads(message["content"]) for message in request["messages"] if message["role"] == "tool"]
+    if batches:
+        return batches
+    marker = "\nVerified evidence:\n"
+    message = next(message for message in reversed(request["messages"])
+                   if isinstance(message.get("content"), str) and marker in message["content"])
+    return json.loads(message["content"].split(marker, 1)[1])
 
 
 def definition(**overrides):
@@ -59,8 +70,11 @@ class DatabaseFixture(TestCase):
     @classmethod
     def make_restaurant(cls, name):
         restaurant = Restaurant.objects.create(name=name, email=f"{name}@example.invalid", phone=name, address="Fixture")
-        Subscription.objects.create(restaurant=restaurant, starts_at=timezone.now().date() - timedelta(days=1),
-                                    expires_at=timezone.now().date() + timedelta(days=30), is_active=True, max_branches=8)
+        # Several domain suites freeze business time to a fixed 2026 date.
+        # Keep shared authorization fixtures independent of the wall-clock day
+        # on which the test process runs.
+        Subscription.objects.create(restaurant=restaurant, starts_at=date(2020, 1, 1),
+                                    expires_at=date(2035, 12, 31), is_active=True, max_branches=8)
         return restaurant
 
     @classmethod

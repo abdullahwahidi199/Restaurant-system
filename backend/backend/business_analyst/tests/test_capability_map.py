@@ -9,6 +9,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 from ai_assistant.testing import ScriptedProvider
+from django.test import override_settings
 from business_analyst.documents import DocumentRepository
 from business_analyst.config import Limits
 from business_analyst.errors import OperationError
@@ -18,7 +19,7 @@ from business_analyst.service import ConversationService
 from business_analyst.tools import definitions
 from .contractor_data import create_data
 from .expense_data import create_expense_data
-from .helpers import batch, definition, final, invocation
+from .helpers import batch, definition, evidence_batches, final, invocation
 from .schema_helpers import expand_input_schemas
 from .test_inventory_procurement_tools import InventoryProcurementFixture
 
@@ -195,7 +196,7 @@ class CompactCapabilityMapTests(CapabilityMapFixture):
                         observed.append((doc_ids, calls))
                         return batch(doc_ids, calls)
                     def answer(request):
-                        evidence = json.loads(next(m["content"] for m in reversed(request["messages"]) if m["role"] == "tool"))
+                        evidence = evidence_batches(request)[-1]
                         self.assertTrue(all(r["ok"] for r in evidence["results"]), evidence)
                         return final("Agreement values, recognized invoice charges, payment rows and current balances are separate measures.",
                                      citations=[r["evidence_id"] for r in evidence["results"]])
@@ -203,8 +204,10 @@ class CompactCapabilityMapTests(CapabilityMapFixture):
                     # The intentionally verbose historical control exceeds the
                     # production budget after adding Orders. Keep this comparison
                     # test-only; compact production requests retain their limits.
-                    result = ConversationService(provider=provider, documents=repository,
-                        limits=Limits(context_bytes=600000)).reply(user=self.admin, question=question)
+                    with override_settings(DEEPSEEK_MODEL_CONTEXT_TOKENS={
+                            "deepseek-flash": 300000, "deepseek-v4-pro": 300000}):
+                        result = ConversationService(provider=provider, documents=repository,
+                            limits=Limits(context_bytes=600000)).reply(user=self.admin, question=question)
                     audit = TurnAudit.objects.get(pk=result["request_id"])
                     self.assertEqual((audit.model_calls, audit.batches, audit.operations, audit.status), (2, 1, len(doc_ids) + len(tool_specs), "completed"))
                     self.assertEqual(len(result["message"]["sources"]), len(doc_ids) + len(tool_specs))

@@ -15,7 +15,7 @@ from .helpers import DatabaseFixture, batch, final, invocation
 @override_settings(DEEPSEEK_API_KEY="whitespace-retry-synthetic-key", DEEPSEEK_MODEL="deepseek-flash",
                    DEEPSEEK_REASONING_EFFORT="none", DEEPSEEK_BASE_URL="https://api.deepseek.com")
 class AnalystProviderRetryTests(DatabaseFixture):
-    def send(self, *, exhausted=False, thinking=False):
+    def send(self, *, exhausted=False, thinking=False, conversation_id=None):
         sent = []
         def handle(request):
             body = json.loads(request.content)
@@ -39,11 +39,14 @@ class AnalystProviderRetryTests(DatabaseFixture):
         client.force_authenticate(self.admin)
         provider = DeepSeekProvider(transport=httpx.MockTransport(handle))
         with patch("business_analyst.service.get_provider", return_value=provider):
-            response = client.post("/api/business-analyst/chat/", {
+            payload = {
                 "message": "Summarize our contractor balances.",
                 "model": "deepseek-v4-pro" if thinking else "deepseek-flash",
                 "reasoning_effort": "high" if thinking else "none",
-            }, format="json")
+            }
+            if conversation_id:
+                payload["conversation_id"] = conversation_id
+            response = client.post("/api/business-analyst/chat/", payload, format="json")
         return response, sent
 
     def assert_attempt_audit(self, turn, *, exhausted):
@@ -89,6 +92,13 @@ class AnalystProviderRetryTests(DatabaseFixture):
         conversation = turn.conversation
         self.assertEqual(list(conversation.messages.values_list("role", flat=True)), ["user", "assistant"])
         self.assertIsNone(conversation.active_request)
+        phases = [read_blob(event.payload)["phase"] for event in
+                  turn.events.filter(event_type="model_finished").select_related("payload")]
+        self.assertEqual(phases, ["first_deepseek_request", "final_deepseek_synthesis"])
+        selector = turn.events.get(event_type="selector_finished")
+        self.assertEqual(selector.tool_name, "get_contractor_summary")
+        self.assertIsNotNone(selector.duration_ms)
+        self.assertIsNotNone(turn.events.get(event_type="batch_finished").duration_ms)
 
     def test_exhaustion_returns_safe_failure_and_one_failed_user_message(self):
         response, sent = self.send(exhausted=True)
@@ -106,3 +116,17 @@ class AnalystProviderRetryTests(DatabaseFixture):
         self.assertEqual(conversation.messages.count(), 1)
         self.assertEqual(conversation.messages.get().state, "failed")
         self.assertIsNone(conversation.active_request)
+
+    def test_successful_followup_after_exhausted_502_reuses_released_conversation(self):
+        failed, _ = self.send(exhausted=True)
+        self.assertEqual(failed.status_code, 502, failed.data)
+        identity = failed.data["conversation_id"]
+
+        recovered, _ = self.send(conversation_id=identity)
+        self.assertEqual(recovered.status_code, 200, recovered.data)
+        self.assertEqual(recovered.data["conversation_id"], identity)
+        conversation = Conversation.objects.get(pk=identity)
+        self.assertIsNone(conversation.active_request)
+        self.assertEqual(conversation.messages.filter(role="user", state="failed").count(), 1)
+        self.assertEqual(conversation.messages.filter(role="user", state="complete").count(), 1)
+        self.assertEqual(conversation.messages.filter(role="assistant", state="complete").count(), 1)

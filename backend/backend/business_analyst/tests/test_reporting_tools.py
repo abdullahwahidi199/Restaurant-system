@@ -24,7 +24,7 @@ from menu.models import Category, MenuItem
 from orders.models import Order, OrderItem
 from users.models import Payroll, PayrollPayment, SalaryAdvance, Staff
 
-from .helpers import DatabaseFixture, batch, final, invocation
+from .helpers import DatabaseFixture, batch, evidence_batches, final, invocation
 from .schema_helpers import expand_input_schemas
 
 
@@ -260,6 +260,20 @@ class FinancialReportingToolTests(ReportingFixture):
         )
         self.assertEqual(costs["breakdowns"]["ordinary_expenses"]["total_groups"], 1)
 
+    def test_performance_and_cost_breakdown_support_empty_period(self):
+        period = {"date_from": "2035-01-01", "date_to": "2035-01-31"}
+        performance = self.call("get_financial_performance_report", **period)
+        for key in (
+            "successful_order_revenue", "estimated_cogs", "estimated_gross_profit",
+            "estimated_waste_cost", "ordinary_operating_expenses",
+            "contractor_service_expense", "payroll_expense",
+            "total_report_defined_costs", "estimated_net_profit",
+        ):
+            self.assertEqual(Decimal(performance["metrics"][key]), Decimal("0"))
+        costs = self.call("get_financial_cost_breakdown", **period)
+        self.assertEqual(Decimal(costs["total_available_report_defined_costs"]), Decimal("0"))
+        self.assertTrue(all(Decimal(row["amount_afn"]) == 0 for row in costs["categories"]))
+
     def test_single_day_year_boundary_and_payroll_period_end_fallback(self):
         single = self.call(
             "get_financial_performance_report", date_from="2026-01-05", date_to="2026-01-05"
@@ -333,13 +347,150 @@ class FinancialReportingToolTests(ReportingFixture):
             "compare_reporting_periods",
             period_a_date_from="2026-02-01", period_a_date_to="2026-02-28",
             period_b_date_from="2026-01-01", period_b_date_to="2026-01-31",
-            metrics=["successful_order_revenue", "payroll_expense", "estimated_net_profit"],
+            metrics=["successful_order_revenue", "successful_order_count",
+                     "average_successful_order_value", "payroll_expense", "estimated_net_profit"],
         )
         revenue = next(row for row in comparison["comparisons"] if row["metric"] == "successful_order_revenue")
         self.assertEqual(revenue["period_a_value"], "0.00")
         self.assertEqual(revenue["absolute_difference"], "248.00")
         self.assertIsNone(revenue["percentage_change"])
         self.assertEqual(revenue["direction"], "increase")
+        count = next(row for row in comparison["comparisons"] if row["metric"] == "successful_order_count")
+        average = next(row for row in comparison["comparisons"] if row["metric"] == "average_successful_order_value")
+        self.assertEqual((count["period_a_value"], count["period_b_value"], count["unit"]), (0, 2, "count"))
+        self.assertIsNone(count["percentage_change"])
+        self.assertEqual((average["period_a_value"], average["period_b_value"]), ("0.00", "124.00"))
+        self.assertIsNone(average["percentage_change"])
+
+    def test_september_october_order_comparison_uses_authoritative_sales_metrics(self):
+        def create_order(number, product, status, created_at, quantity=1):
+            order = Order.objects.create(
+                restaurant=self.restaurant, branch=self.branch, order_number=number,
+                order_type="takeaway", name="Synthetic comparison", status=status,
+            )
+            OrderItem.objects.create(order=order, menu_item=product, quantity=quantity)
+            Order.objects.filter(pk=order.pk).update(created_at=created_at)
+
+        create_order(901, self.dish, "completed", datetime(2026, 9, 10, 12, tzinfo=KABUL), 2)
+        create_order(902, self.dish, "completed", datetime(2026, 10, 10, 12, tzinfo=KABUL))
+        create_order(903, self.uncosted, "delivered", datetime(2026, 10, 20, 12, tzinfo=KABUL))
+        parameters = {
+            "period_a_date_from": "2026-09-01", "period_a_date_to": "2026-09-30",
+            "period_b_date_from": "2026-10-01", "period_b_date_to": "2026-10-31",
+            "metrics": ["successful_order_revenue", "successful_order_count",
+                        "average_successful_order_value"],
+        }
+        tool = self.tools.get("compare_reporting_periods")
+        self.assertEqual(self.tools.validate_parameters(tool, parameters), parameters)
+        with self.assertRaises(OperationError) as caught:
+            self.tools.validate_parameters(tool, {**parameters, "metrics": ["successful_orders"]})
+        self.assertEqual(caught.exception.code, "INVALID_PARAMETERS")
+
+        comparison = self.call("compare_reporting_periods", **parameters)
+        rows = {row["metric"]: row for row in comparison["comparisons"]}
+        self.assertEqual(
+            (rows["successful_order_revenue"]["period_a_value"],
+             rows["successful_order_revenue"]["period_b_value"],
+             rows["successful_order_revenue"]["absolute_difference"],
+             rows["successful_order_revenue"]["percentage_change"]),
+            ("200.00", "150.00", "-50.00", "-25.00"),
+        )
+        self.assertEqual(
+            (rows["successful_order_count"]["period_a_value"],
+             rows["successful_order_count"]["period_b_value"],
+             rows["successful_order_count"]["absolute_difference"],
+             rows["successful_order_count"]["percentage_change"]),
+            (1, 2, 1, "100.00"),
+        )
+        self.assertEqual(
+            (rows["average_successful_order_value"]["period_a_value"],
+             rows["average_successful_order_value"]["period_b_value"],
+             rows["average_successful_order_value"]["absolute_difference"],
+             rows["average_successful_order_value"]["percentage_change"]),
+            ("200.00", "75.00", "-125.00", "-62.50"),
+        )
+
+    def test_original_comparison_question_uses_two_calls_one_batch_and_one_citation(self):
+        parameters = {
+            "period_a_date_from": "2026-09-01", "period_a_date_to": "2026-09-30",
+            "period_b_date_from": "2026-10-01", "period_b_date_to": "2026-10-31",
+            "metrics": ["successful_order_revenue", "successful_order_count",
+                        "average_successful_order_value"],
+        }
+
+        def select(request):
+            catalog = expand_input_schemas(json.loads(request["messages"][1]["content"].split("\n", 1)[1]))
+            tool = next(tool for domain in catalog["domains"] for tool in domain["tools"]
+                        if tool["id"] == "compare_reporting_periods")
+            metric_ids = tool["parameters"]["properties"]["metrics"]["items"]["enum"]
+            self.assertTrue(set(parameters["metrics"]).issubset(metric_ids))
+            self.assertIn("period_a_date_from", tool["parameters"]["required"])
+            self.assertIn("backend-calculated percentage change", tool["returns"])
+            return batch([], [invocation("compare_reporting_periods", "comparison", **parameters)])
+
+        def answer(request):
+            self.assertFalse(any(
+                isinstance(message.get("content"), str)
+                and message["content"].startswith("Business Capability Map")
+                for message in request["messages"]
+            ))
+            result = evidence_batches(request)[-1]["results"][0]
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(
+                {row["metric"] for row in result["data"]["output"]["comparisons"]},
+                set(parameters["metrics"]),
+            )
+            return final("The requested comparison is complete.", citations=[result["evidence_id"]])
+
+        provider = ScriptedProvider([select, answer])
+        result = ConversationService(provider=provider, documents=self.documents, limits=Limits()).reply(
+            user=self.admin,
+            question=("For Main Branch, compare September and October 2026. Show total successful "
+                      "order revenue, successful order count, average successful order value, and "
+                      "the percentage change for each metric. Present the results in a table."),
+        )
+        audit = TurnAudit.objects.get(pk=result["request_id"])
+        self.assertEqual((audit.model_calls, audit.batches, audit.operations), (2, 1, 1))
+        self.assertEqual(len(provider.requests), 2)
+        self.assertEqual(result["message"]["sources"][0]["tool_id"], "compare_reporting_periods")
+
+    def test_successful_comparison_recovery_moves_directly_to_synthesis(self):
+        valid = {
+            "period_a_date_from": "2026-02-01", "period_a_date_to": "2026-02-28",
+            "period_b_date_from": "2026-01-01", "period_b_date_to": "2026-01-31",
+            "metrics": ["successful_order_revenue"],
+        }
+        invalid = {**valid, "metrics": ["successful_orders"]}
+
+        def recover(request):
+            self.assertTrue(any(
+                isinstance(message.get("content"), str)
+                and message["content"].startswith("Business Capability Map")
+                for message in request["messages"]
+            ))
+            failed = json.loads(request["messages"][-1]["content"])["results"][0]
+            self.assertEqual(failed["error"]["code"], "INVALID_PARAMETERS")
+            return batch([], [invocation("compare_reporting_periods", "valid", **valid)], call_id="retry")
+
+        def answer(request):
+            self.assertFalse(any(
+                isinstance(message.get("content"), str)
+                and message["content"].startswith("Business Capability Map")
+                for message in request["messages"]
+            ))
+            result = evidence_batches(request)[-1]["results"][0]
+            self.assertTrue(result["ok"], result)
+            return final("Recovered comparison.", citations=[result["evidence_id"]])
+
+        provider = ScriptedProvider([
+            batch([], [invocation("compare_reporting_periods", "invalid", **invalid)]),
+            recover, answer,
+        ])
+        response = ConversationService(provider=provider, documents=self.documents, limits=Limits()).reply(
+            user=self.admin, question="Compare two reporting periods."
+        )
+        audit = TurnAudit.objects.get(pk=response["request_id"])
+        self.assertEqual((audit.model_calls, audit.batches, audit.operations), (3, 2, 2))
 
     def test_focused_reconciliations_explain_expected_differences(self):
         orders = self.call(
@@ -372,10 +523,32 @@ class FinancialReportingToolTests(ReportingFixture):
                 invocation("get_financial_performance_report", "denied", **self.JAN)
             ], user=user)
             self.assertEqual(result["results"][0]["error"]["code"], "PERMISSION_DENIED")
+            sales = self.execute([invocation(
+                "get_order_sales_summary", "sales_permission", **self.JAN
+            )], user=user)
+            comparison = self.execute([invocation(
+                "compare_reporting_periods", "comparison_denied",
+                period_a_date_from="2026-02-01", period_a_date_to="2026-02-28",
+                period_b_date_from="2026-01-01", period_b_date_to="2026-01-31",
+                metrics=["successful_order_revenue", "successful_order_count",
+                         "average_successful_order_value"],
+            )], user=user)
+            self.assertEqual(
+                comparison["results"][0]["ok"], sales["results"][0]["ok"],
+                "Sales-only comparison must use the same operation policy as its authoritative source.",
+            )
         allowed = self.execute([
             invocation("get_financial_performance_report", "allowed", **self.JAN)
         ], user=self.branch_admin)
         self.assertTrue(allowed["results"][0]["ok"], allowed)
+        comparison_allowed = self.execute([invocation(
+            "compare_reporting_periods", "comparison_allowed",
+            period_a_date_from="2026-02-01", period_a_date_to="2026-02-28",
+            period_b_date_from="2026-01-01", period_b_date_to="2026-01-31",
+            metrics=["successful_order_revenue", "successful_order_count",
+                     "average_successful_order_value"],
+        )], user=self.branch_admin)
+        self.assertTrue(comparison_allowed["results"][0]["ok"], comparison_allowed)
 
     def test_two_call_one_batch_ai_workflow_is_grounded_without_live_provider(self):
         def select(request):
@@ -387,10 +560,7 @@ class FinancialReportingToolTests(ReportingFixture):
             )])
 
         def answer(request):
-            evidence = json.loads(next(
-                message["content"] for message in reversed(request["messages"])
-                if message["role"] == "tool"
-            ))
+            evidence = evidence_batches(request)[-1]
             self.assertEqual(len(evidence["results"]), 1)
             self.assertTrue(evidence["results"][0]["ok"], evidence)
             self.assertEqual(

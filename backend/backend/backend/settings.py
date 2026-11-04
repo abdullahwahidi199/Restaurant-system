@@ -42,6 +42,13 @@ DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
 DEEPSEEK_REASONING_EFFORT = os.environ.get("DEEPSEEK_REASONING_EFFORT", "none")
+# Provider aliases are deployment-specific, so keep their context windows
+# explicit and independently configurable. These are input+output token windows;
+# the Business Analyst reserves its output and a safety margin before sending.
+DEEPSEEK_MODEL_CONTEXT_TOKENS = {
+    "deepseek-flash": int(os.environ.get("DEEPSEEK_FLASH_CONTEXT_TOKENS", "128000")),
+    "deepseek-v4-pro": int(os.environ.get("DEEPSEEK_V4_PRO_CONTEXT_TOKENS", "128000")),
+}
 AI_ASSISTANT_PROVIDER = os.environ.get("AI_ASSISTANT_PROVIDER", "deepseek")
 AI_ASSISTANT_THROTTLE_RATE = os.environ.get("AI_ASSISTANT_THROTTLE_RATE", "10/min")
 # Independent Business Analyst configuration; never changes Mentor retrieval.

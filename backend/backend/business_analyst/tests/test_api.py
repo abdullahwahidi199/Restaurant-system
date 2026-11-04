@@ -121,6 +121,7 @@ class APITests(DatabaseFixture):
             self.assertEqual(turn.events.last().status, "failed")
             self.assertEqual(read_blob(turn.events.get(event_type="error").payload)["error_code"], code)
 
+    @override_settings(DEEPSEEK_API_KEY="")
     def test_no_live_provider_fallback_when_credentials_are_missing(self):
         response = self.client.post(URL + "chat/", {"message": "Explain sales"}, format="json")
         self.assertEqual(response.status_code, 503, response.data)

@@ -2,6 +2,7 @@
 
 Database queries live in their owning Django applications.
 """
+import time
 from functools import partial, wraps
 from types import SimpleNamespace
 from django.contrib.auth import get_user_model
@@ -94,10 +95,25 @@ def business_tool(handler):
     def checked(context, parameters):
         if not authorize_tool(handler.__name__, context, parameters):
             raise OperationError("PERMISSION_DENIED")
+        started = time.perf_counter()
+        error_code = None
+        exception_category = None
         try:
             return handler(context, parameters)
         except (ContractorQueryError, ExpenseQueryError, InventoryQueryError, MenuQueryError, OrdersQueryError, HRQueryError) as exc:
+            error_code, exception_category = exc.code, type(exc).__name__
             raise OperationError(exc.code) from None
+        except Exception as exc:
+            error_code, exception_category = getattr(exc, "code", "EXECUTION_FAILED"), type(exc).__name__
+            raise
+        finally:
+            duration = round((time.perf_counter() - started) * 1000, 3)
+            context.diagnostics["selector_finished"] = {
+                "tool_id": handler.__name__,
+                "selector": getattr(handler, "selector_name", handler.__module__),
+                "duration_ms": duration, "ok": error_code is None,
+                **({"error_code": error_code, "exception_category": exception_category} if error_code else {}),
+            }
     return checked
 
 
@@ -1254,6 +1270,7 @@ def _menu_handler(identity, method, argument=None, *, sales=False):
         context.check_deadline()
         return menu_json_values(result)
     handler.__name__ = identity
+    handler.selector_name = (MenuSalesQueries if sales else MenuQueries).__name__
     return business_tool(handler)
 
 
@@ -1534,6 +1551,7 @@ def _orders_handler(identity, method):
         context.check_deadline()
         return menu_json_values(result)
     handler.__name__ = identity
+    handler.selector_name = OrdersQueries.__name__
     return business_tool(handler)
 
 
@@ -1757,6 +1775,7 @@ def _hr_handler(identity, method):
         context.check_deadline()
         return menu_json_values(result)
     handler.__name__=identity
+    handler.selector_name=HRPayrollQueries.__name__
     return business_tool(handler)
 
 

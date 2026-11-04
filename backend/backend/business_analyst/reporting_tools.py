@@ -94,6 +94,21 @@ COVERAGE = obj({
     "legacy_price_fallback_line_count": INTEGER,
     "warnings": ARRAY_TEXT,
 })
+NULL_INTEGER = {"type": ["integer", "null"]}
+NULL_BOOLEAN = {"type": ["boolean", "null"]}
+COMPARISON_COVERAGE = obj({
+    "sold_line_count": INTEGER,
+    "uncosted_sold_line_count": NULL_INTEGER,
+    "missing_recipe_product_count": NULL_INTEGER,
+    "inconsistent_recipe_count": NULL_INTEGER,
+    "invalid_platter_component_count": NULL_INTEGER,
+    "cogs_complete": NULL_BOOLEAN,
+    "waste_cost_complete": NULL_BOOLEAN,
+    "profit_estimate_complete": NULL_BOOLEAN,
+    "excluded_unsafe_order_count": INTEGER,
+    "legacy_price_fallback_line_count": INTEGER,
+    "warnings": ARRAY_TEXT,
+})
 
 BREAKDOWN = obj({
     "groups": array(obj({"label": TEXT, "amount_afn": AMOUNT})),
@@ -153,13 +168,14 @@ PROFIT_TREND = obj({
     "cost_complete": BOOLEAN,
 })
 
-COMPARE_METRICS = list(FinancialReportingQueries.METRICS)
+COMPARE_METRICS = list(FinancialReportingQueries.COMPARISON_METRICS)
+COMPARISON_VALUE = {"type": ["string", "integer", "null"], "pattern": r"^-?\d+\.\d{2}$"}
 COMPARISON = obj({
-    "metric": choice(COMPARE_METRICS, "Compatible period financial metric."),
-    "unit": choice(["AFN", "percent"], "Metric unit."),
-    "period_a_value": NULL_AMOUNT,
-    "period_b_value": NULL_AMOUNT,
-    "absolute_difference": NULL_AMOUNT,
+    "metric": choice(COMPARE_METRICS, "Exact supported period metric identifier."),
+    "unit": choice(["AFN", "percent", "count"], "Metric unit."),
+    "period_a_value": COMPARISON_VALUE,
+    "period_b_value": COMPARISON_VALUE,
+    "absolute_difference": COMPARISON_VALUE,
     "percentage_change": NULL_AMOUNT,
     "direction": choice(["increase", "decrease", "unchanged", "undefined"], "Period B relative to Period A."),
     "coverage_notes": ARRAY_TEXT,
@@ -251,6 +267,13 @@ def _metric_sources(metric_ids):
 
 
 def reporting_source_tools(tool_id, parameters):
+    if tool_id == "compare_reporting_periods":
+        selected = parameters.get("metrics") or FinancialReportingQueries.METRICS
+        if selected and all(
+            metric in FinancialReportingQueries.SALES_COMPARISON_METRICS
+            for metric in selected
+        ):
+            return ("get_order_sales_summary",)
     if tool_id in REPORTING_SOURCES:
         return REPORTING_SOURCES[tool_id]
     if tool_id == "get_staff_compensation_report":
@@ -298,6 +321,7 @@ def _handler(identity, method, selector=FinancialReportingQueries):
         return menu_json_values(result)
 
     handler.__name__ = identity
+    handler.selector_name = selector.__name__
     return business_tool(handler)
 
 
@@ -384,15 +408,17 @@ def reporting_definitions():
         "period_a_date_from": DATE, "period_a_date_to": DATE,
         "period_b_date_from": DATE, "period_b_date_to": DATE,
         "metrics": {"type": "array", "items": choice(COMPARE_METRICS, "Comparable metric."),
-                    "minItems": 1, "maxItems": len(COMPARE_METRICS), "uniqueItems": True},
+                    "minItems": 1, "maxItems": len(COMPARE_METRICS), "uniqueItems": True,
+                    "description": "Optional exact metric IDs. Includes successful_order_revenue, successful_order_count and average_successful_order_value; omitted means all financial metrics."},
     }
     add(
         "compare_reporting_periods", "compare_periods", compare_inputs,
         {"period_a": obj({"date_from": TEXT, "date_to": TEXT}),
          "period_b": obj({"date_from": TEXT, "date_to": TEXT}),
-         "comparisons": array(COMPARISON), "period_a_coverage": COVERAGE, "period_b_coverage": COVERAGE}, docs,
-        "Compare two explicit financial periods using a validated metric selection; differences are Period B minus Period A and zero baselines have undefined percentage change.",
-        "For each selected compatible metric: A/B values, signed difference, percentage change or null at zero baseline, direction and coverage notes; current liabilities are excluded.",
+         "comparisons": array(COMPARISON), "period_a_coverage": COMPARISON_COVERAGE,
+         "period_b_coverage": COMPARISON_COVERAGE}, docs,
+        "Compare required Period A (period_a_date_from/to) with required Period B (period_b_date_from/to) over inclusive Kabul dates. Optional metrics accepts only the listed exact IDs, including successful_order_revenue, successful_order_count and average_successful_order_value. Successful orders are current Completed/Delivered orders using the authoritative Orders calculation.",
+        "For each selected metric: A/B values, signed Period-B-minus-Period-A difference, backend-calculated percentage change ((B-A)/abs(A)*100) or null at zero baseline, unit, direction and coverage notes. Current liabilities and branch arguments are unsupported; scope is the trusted active branch.",
         required=("period_a_date_from", "period_a_date_to", "period_b_date_from", "period_b_date_to"),
     )
     reconciliation_docs = docs + (

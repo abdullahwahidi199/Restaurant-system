@@ -18,6 +18,10 @@ class Limits:
     batch_bytes: int = 140000
     evidence_bytes: int = 200000
     context_bytes: int = 384000
+    context_safety_tokens: int = 4096
+    evidence_detail_rows: int = 15
+    minimal_evidence_detail_rows: int = 5
+    synthesis_operation_reserve: int = 4
     argument_bytes: int = 32000
     output_tokens: int = 2400
     output_characters: int = 16000
@@ -36,6 +40,11 @@ class Limits:
                 or result.turn_operations > 64 or result.history_messages > 40
                 or result.input_characters > 16000 or result.turn_seconds > 180
                 or result.provider_timeout > 60 or result.operation_seconds > 10
-                or result.batch_bytes < 4000 or result.context_bytes < 64000):
+                or result.batch_bytes < 4000 or result.context_bytes < 64000
+                or result.context_safety_tokens > 64000
+                or result.evidence_detail_rows > 100
+                or result.minimal_evidence_detail_rows > result.evidence_detail_rows
+                or result.synthesis_operation_reserve > result.batch_operations
+                or result.synthesis_operation_reserve > result.turn_operations):
             raise AssistantError("configuration_invalid", "Business Analyst limits exceed supported bounds.")
         return result

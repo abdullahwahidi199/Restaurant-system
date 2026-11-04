@@ -21,6 +21,14 @@ class ModelConfiguration:
         return {"model": self.model, "reasoning_effort": self.reasoning_effort,
                 "thinking": {"type": "enabled" if self.thinking else "disabled"}}
 
+    @property
+    def context_window_tokens(self):
+        configured = getattr(settings, "DEEPSEEK_MODEL_CONTEXT_TOKENS", {})
+        value = configured.get(self.model) if isinstance(configured, dict) else None
+        if type(value) is not int or not 8192 <= value <= 2_000_000:
+            raise AssistantError("configuration_invalid", "The AI model context window is not configured correctly.")
+        return value
+
     @classmethod
     def resolve(cls, model=None, reasoning_effort=None):
         default_model = getattr(settings, "DEEPSEEK_MODEL", "deepseek-flash")
