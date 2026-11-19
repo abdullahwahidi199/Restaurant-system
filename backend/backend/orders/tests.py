@@ -713,6 +713,146 @@ class OrderPaymentIntegrityTests(TestCase):
         self.assertEqual(order.discount_percent, discount.discount_percent)
         self.assertIsNotNone(order.paid_at)
 
+    def test_delivered_order_allows_pending_discount_approval(self):
+        approvers = [
+            self.manager_user,
+            self._staff_user("admin", "Admin"),
+            self._staff_user("branch_admin", "BranchAdmin"),
+        ]
+        for approver in approvers:
+            with self.subTest(role=approver.staff_profile.role):
+                order, _ = self._create_order(
+                    status="out_for_delivery", order_type="delivery",
+                )
+                discount = DiscountRequest.objects.create(
+                    order=order,
+                    requested_by=self.cashier_user.staff_profile,
+                    discount_percent="5.00",
+                    reason="Requested before delivery",
+                )
+                paid_at = timezone.now()
+                previous_updated_at = paid_at - timedelta(hours=1)
+                Order.objects.filter(pk=order.pk).update(
+                    status="delivered",
+                    paid_at=paid_at,
+                    received_by=self.cashier_user.staff_profile,
+                    delivery_boy=self.delivery_user.staff_profile,
+                    stock_deducted=True,
+                    updated_at=previous_updated_at,
+                )
+
+                self.client.force_authenticate(approver)
+                response = self.client.patch(
+                    f"/api/orders/discounts/{discount.id}/approveOrReject/",
+                    {"action": "approve"},
+                    format="json",
+                    HTTP_X_BRANCH_ID=str(self.branch.id),
+                )
+
+                self.assertEqual(response.status_code, 200, response.data)
+                discount.refresh_from_db()
+                order.refresh_from_db()
+                self.assertEqual(discount.status, "approved")
+                self.assertEqual(discount.approved_by, approver.staff_profile)
+                self.assertIsNotNone(discount.approved_at)
+                self.assertEqual(order.discount_percent, Decimal("5.00"))
+                self.assertEqual(order.get_total(), Decimal("114.00"))
+                self.assertEqual(order.status, "delivered")
+                self.assertEqual(order.paid_at, paid_at)
+                self.assertEqual(order.received_by, self.cashier_user.staff_profile)
+                self.assertEqual(order.delivery_boy, self.delivery_user.staff_profile)
+                self.assertTrue(order.stock_deducted)
+                self.assertGreater(order.updated_at, previous_updated_at)
+
+                approved_at = discount.approved_at
+                updated_at = order.updated_at
+                repeated = self.client.patch(
+                    f"/api/orders/discounts/{discount.id}/approveOrReject/",
+                    {"action": "approve"},
+                    format="json",
+                    HTTP_X_BRANCH_ID=str(self.branch.id),
+                )
+                self.assertEqual(repeated.status_code, 200, repeated.data)
+                discount.refresh_from_db()
+                order.refresh_from_db()
+                self.assertEqual(discount.approved_at, approved_at)
+                self.assertEqual(order.updated_at, updated_at)
+                self.assertEqual(order.get_total(), Decimal("114.00"))
+
+    def test_delivered_discount_approval_enforces_roles_and_limits(self):
+        admin = self._staff_user("discount_admin", "Admin")
+        cases = [
+            (self.cashier_user, "5.00", 403),
+            (self.manager_user, "20.00", 403),
+            (admin, "101.00", 400),
+        ]
+        for approver, percent, expected_status in cases:
+            with self.subTest(role=approver.staff_profile.role, percent=percent):
+                order, _ = self._create_order(status="delivered", order_type="delivery")
+                discount = DiscountRequest.objects.create(
+                    order=order,
+                    requested_by=self.cashier_user.staff_profile,
+                    discount_percent=percent,
+                )
+                self.client.force_authenticate(approver)
+                response = self.client.patch(
+                    f"/api/orders/discounts/{discount.id}/approveOrReject/",
+                    {"action": "approve"},
+                    format="json",
+                    HTTP_X_BRANCH_ID=str(self.branch.id),
+                )
+                self.assertEqual(response.status_code, expected_status, response.data)
+                discount.refresh_from_db()
+                order.refresh_from_db()
+                self.assertEqual(discount.status, "pending")
+                self.assertIsNone(discount.approved_at)
+                self.assertEqual(order.discount_percent, 0)
+                self.assertEqual(order.status, "delivered")
+
+    def test_cancelled_order_rejects_pending_discount_approval(self):
+        order, _ = self._create_order(status="cancelled")
+        discount = DiscountRequest.objects.create(
+            order=order,
+            requested_by=self.cashier_user.staff_profile,
+            discount_percent="5.00",
+        )
+        self.client.force_authenticate(self.manager_user)
+        response = self.client.patch(
+            f"/api/orders/discounts/{discount.id}/approveOrReject/",
+            {"action": "approve"},
+            format="json",
+            HTTP_X_BRANCH_ID=str(self.branch.id),
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        discount.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(discount.status, "pending")
+        self.assertIsNone(discount.approved_at)
+        self.assertEqual(order.discount_percent, 0)
+        self.assertEqual(order.status, "cancelled")
+
+    def test_delivered_pending_discount_can_be_rejected(self):
+        order, _ = self._create_order(status="delivered", order_type="delivery")
+        discount = DiscountRequest.objects.create(
+            order=order,
+            requested_by=self.cashier_user.staff_profile,
+            discount_percent="5.00",
+        )
+        self.client.force_authenticate(self.manager_user)
+        response = self.client.patch(
+            f"/api/orders/discounts/{discount.id}/approveOrReject/",
+            {"action": "reject"},
+            format="json",
+            HTTP_X_BRANCH_ID=str(self.branch.id),
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        discount.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(discount.status, "rejected")
+        self.assertEqual(discount.approved_by, self.manager_user.staff_profile)
+        self.assertEqual(order.status, "delivered")
+        self.assertEqual(order.discount_percent, 0)
+
     def test_active_discount_approval_preserves_status_and_advances_updated_at(self):
         order, _ = self._create_order()
         discount = DiscountRequest.objects.create(

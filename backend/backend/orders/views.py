@@ -2308,7 +2308,9 @@ def approve_discount_or_reject(request, pk):
         return Response({"message": "Rejected"})
 
     if action == "approve":
-        if order.status in {"delivered", "cancelled"}:
+        # A pending discount may be approved after delivery, as after payment.
+        # Cancelled orders cannot receive a discount.
+        if order.status == "cancelled":
             return finalized_order_response(order)
 
         discount.status = "approved"

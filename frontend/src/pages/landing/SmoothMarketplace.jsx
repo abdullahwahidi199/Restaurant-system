@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowRight, BadgeCheck, Bell, Building2, Check, ChevronDown, ChevronLeft,
+  BadgeCheck, Bell, Building2, Check, ChevronDown, ChevronLeft,
   ChevronRight, CircleHelp, Clock3, Crosshair, Download, Heart, Home,
   Languages, LifeBuoy, LoaderCircle, LocateFixed, MapPin, Menu,
-  PackageCheck, ReceiptText, Search, Settings, ShieldCheck, ShoppingBag,
+  Plus, Smartphone, ReceiptText, Search, Settings, ShieldCheck, ShoppingBag,
   ShoppingCart, SlidersHorizontal, Sparkles, Star, Store, Truck, WifiOff,
   UserRound, UsersRound, Utensils, X,
 } from "lucide-react";
@@ -237,7 +237,6 @@ function MarketplaceCart({ carts, restaurants }) {
                     ) : null}
                     <Link to={cartPath(group)} onClick={() => setOpen(false)}>
                       {t("marketplace.dashboard.cart.review")}
-                      <ArrowRight aria-hidden="true" />
                     </Link>
                   </div>
                 );
@@ -278,47 +277,51 @@ function SidebarLink({ active = false, badge, icon: Icon, label, onClick, to }) 
   return <button type="button" className={className} onClick={onClick}>{content}</button>;
 }
 
-function MarketplaceSidebar({ customer, favoriteCount, onOpenPanel, onSearch }) {
-  const { t } = useLandingTranslation();
+function MarketplaceNavigation({ customer, favoriteCount, onOpenPanel, onSearch }) {
+  const { t, i18n } = useLandingTranslation();
   return (
-    <aside className="mp-sidebar">
-      <Link to="/" className="mp-brand" aria-label={t("marketplace.dashboard.nav.homeLabel")}>
-        <span><img src="/rms-mark-96.png" alt="" width="90" height="96" /></span>
-        <div>
-          <strong>Pakhlai</strong>
-          <small>{t("marketplace.brand.tagline")}</small>
-        </div>
-      </Link>
-
-      <nav className="mp-side-nav" aria-label={t("marketplace.dashboard.nav.ariaLabel")}>
-        <p>{t("marketplace.dashboard.nav.discover")}</p>
-        <SidebarLink active icon={Home} label={t("marketplace.dashboard.nav.home")} onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })} />
+    <div className="mp-navigation">
+      <nav aria-label={t("marketplace.dashboard.nav.ariaLabel")}>
+        <SidebarLink active icon={Home} label={t("marketplace.dashboard.nav.discover")} onClick={() => document.getElementById("marketplace-top")?.scrollIntoView({ behavior: "smooth" })} />
         <SidebarLink icon={Store} label={t("marketplace.nav.restaurants")} onClick={() => document.getElementById("restaurants")?.scrollIntoView({ behavior: "smooth" })} />
-        <SidebarLink icon={Search} label={t("marketplace.footer.links.browseFood")} onClick={onSearch} />
+        <SidebarLink icon={Utensils} label={t("marketplace.footer.links.browseFood")} onClick={onSearch} />
         <SidebarLink icon={Heart} label={t("marketplace.dashboard.nav.saved")} badge={favoriteCount || undefined} onClick={() => onOpenPanel("saved")} />
-
-        <p>{t("marketplace.dashboard.nav.yourSpace")}</p>
-        <SidebarLink icon={UserRound} label={t("actions.profile")} to={customer ? "/profile" : "/login"} />
-        <SidebarLink icon={ReceiptText} label={t("marketplace.footer.links.orders")} to={customer ? "/orders" : "/login"} />
-        <SidebarLink icon={MapPin} label={t("marketplace.dashboard.nav.addresses")} onClick={() => onOpenPanel("addresses")} />
-        <SidebarLink icon={Settings} label={t("marketplace.dashboard.nav.settings")} onClick={() => onOpenPanel("settings")} />
-        <SidebarLink icon={LifeBuoy} label={t("marketplace.dashboard.nav.support")} onClick={() => onOpenPanel("support")} />
+        <details className="mp-nav-more">
+          <summary aria-label={t("marketplace.dashboard.nav.yourSpace")}><Menu aria-hidden="true" /><span>{t("marketplace.dashboard.nav.yourSpace")}</span><ChevronDown aria-hidden="true" /></summary>
+          <div className="mp-nav-more__menu" onClick={(event) => {
+            if (event.target.closest("a,button")) event.currentTarget.parentElement.open = false;
+          }}>
+            <SidebarLink icon={UserRound} label={t("actions.profile")} to={customer ? "/profile" : "/login"} />
+            <SidebarLink icon={ReceiptText} label={t("marketplace.footer.links.orders")} to={customer ? "/orders" : "/login"} />
+            <SidebarLink icon={MapPin} label={t("marketplace.dashboard.nav.addresses")} onClick={() => onOpenPanel("addresses")} />
+            <SidebarLink icon={Settings} label={t("marketplace.dashboard.nav.settings")} onClick={() => onOpenPanel("settings")} />
+            <SidebarLink icon={LifeBuoy} label={t("marketplace.dashboard.nav.support")} onClick={() => onOpenPanel("support")} />
+          </div>
+        </details>
       </nav>
-
-      <div className="mp-sidebar__trust">
-        <span><ShieldCheck aria-hidden="true" /></span>
-        <div>
-          <strong>{t("marketplace.dashboard.trust.title")}</strong>
-          <small>{t("marketplace.dashboard.trust.description")}</small>
-        </div>
+      <div className="mp-nav-secondary">
+        <button type="button" onClick={() => onOpenPanel("settings")} aria-label={t("marketplace.nav.language")}>
+          <Languages aria-hidden="true" /> {languageCode(i18n.language).toUpperCase()}
+        </button>
+        <a href="#for-restaurants"><Building2 aria-hidden="true" /> {t("marketplace.nav.forRestaurants")}</a>
       </div>
+    </div>
+  );
+}
 
-      <a className="mp-sidebar__owner" href="#for-restaurants">
-        <Building2 aria-hidden="true" />
-        <span><small>{t("marketplace.owner.eyebrow")}</small><strong>{t("marketplace.dashboard.owner.grow")}</strong></span>
-        <ChevronRight aria-hidden="true" />
-      </a>
-    </aside>
+function MarketplaceDownloadButton() {
+  const { t } = useLandingTranslation();
+  const { data: release } = useAndroidRelease();
+  return (
+    <a
+      className="mp-download-button"
+      href={release?.url || "#download-app"}
+      download={release?.filename}
+      aria-label={t("marketplace.appDownload.androidLabel")}
+    >
+      <Download aria-hidden="true" />
+      <span>{t("marketplace.appDownload.button")}</span>
+    </a>
   );
 }
 
@@ -380,7 +383,7 @@ function RestaurantCard({ favorite, hasCoordinates, onFavorite, onFeedback, rest
           <span><Truck aria-hidden="true" /> {restaurantAvailability(restaurant, hasCoordinates, t)}</span>
           {restaurant.delivery_available && deliveryFee > 0 ? <span><ShoppingBag aria-hidden="true" /> {t("marketplace.dashboard.cards.deliveryFrom", { amount: formatNumber(deliveryFee, i18n.language, { maximumFractionDigits: 0 }) })}</span> : null}
         </footer>
-        <span className="mp-card-cta">{t("marketplace.card.viewMenu")} <ArrowRight aria-hidden="true" /></span>
+        <span className="mp-card-cta">{t("marketplace.card.viewMenu")}</span>
       </Link>
     </article>
   );
@@ -395,7 +398,7 @@ function DishCard({ compact = false, dish, favorite, onFavorite, onFeedback, pat
     <article className={`mp-dish-card${compact ? " is-compact" : ""}`}>
       <Link to={path} className="mp-dish-card__media" aria-label={t("marketplace.dashboard.cards.viewDish", { name })}>
         <DishImage dish={dish} />
-        {rank ? <span className="mp-rank"><b>#{rank}</b> {t("marketplace.dashboard.cards.popular")}</span> : null}
+        {rank ? <span className="mp-rank"><Star fill="currentColor" aria-hidden="true" /> {t("marketplace.dashboard.cards.popular")}</span> : null}
         {dish.type === "platter" ? <span className="mp-platter">{t("marketplace.dashboard.cards.platter")}</span> : null}
       </Link>
       <button
@@ -422,7 +425,7 @@ function DishCard({ compact = false, dish, favorite, onFavorite, onFeedback, pat
             {rank && orderCount ? <small>{t("marketplace.dashboard.cards.ordered", { count: formatNumber(orderCount, i18n.language) })}</small> : null}
           </div>
           <Link to={path} aria-label={t("marketplace.dashboard.cards.viewDish", { name })}>
-            <ArrowRight aria-hidden="true" />
+            <Plus aria-hidden="true" />
           </Link>
         </footer>
       </div>
@@ -467,7 +470,7 @@ function AppDownloadCard() {
   return (
     <section className="mp-app" id="download-app">
       <div className="mp-app__copy">
-        <p className="mp-kicker mp-kicker--light"><Sparkles aria-hidden="true" /> {t("marketplace.dashboard.app.eyebrow")}</p>
+        <p className="mp-kicker"><Smartphone aria-hidden="true" /> {t("marketplace.dashboard.app.eyebrow")}</p>
         <h2>{t("marketplace.dashboard.app.title")}</h2>
         <p>{t("marketplace.dashboard.app.description")}</p>
         <div className="mp-app__benefits">
@@ -475,6 +478,9 @@ function AppDownloadCard() {
           <span><Check aria-hidden="true" /> {t("marketplace.dashboard.app.benefits.tracking")}</span>
           <span><Check aria-hidden="true" /> {t("marketplace.dashboard.app.benefits.local")}</span>
         </div>
+      </div>
+      <div className="mp-app__action">
+        <img src="/rms-mark-96.png" alt="" width="43" height="43" />
         {release ? (
           <a className="mp-app__download" href={release.url} download={release.filename}>
             <Download aria-hidden="true" />
@@ -483,38 +489,10 @@ function AppDownloadCard() {
         ) : (
           <button className="mp-app__download" type="button" disabled={isPending} onClick={() => refetch()}>
             {isPending ? <LoaderCircle className="mp-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}
-            <span><small>{isPending ? t("marketplace.dashboard.app.checking") : t("marketplace.dashboard.app.android")}</small>{isPending ? t("marketplace.dashboard.app.oneMoment") : t("marketplace.appDownload.retry")}</span>
+            <span><small>{t("marketplace.dashboard.app.android")}</small>{isPending ? t("marketplace.dashboard.app.oneMoment") : t("marketplace.appDownload.retry")}</span>
           </button>
         )}
-      </div>
-
-      <div className="mp-phone-stage" aria-hidden="true">
-        <span className="mp-phone-orbit mp-phone-orbit--one" />
-        <span className="mp-phone-orbit mp-phone-orbit--two" />
-        <div className="mp-phone-note mp-phone-note--top">
-          <span><Bell /></span>
-          <div><strong>{t("marketplace.dashboard.app.preview.confirmed")}</strong><small>{t("marketplace.dashboard.app.preview.cooking")}</small></div>
-        </div>
-        <div className="mp-phone">
-          <div className="mp-phone__speaker" />
-          <div className="mp-phone__screen">
-            <div className="mp-phone__top"><span>9:41</span><i /><i /><i /></div>
-            <div className="mp-phone__greeting"><small>{t("marketplace.dashboard.greeting.evening")}</small><strong>{t("marketplace.dashboard.app.preview.craving")}</strong></div>
-            <div className="mp-phone__search"><Search /><span>{t("marketplace.dashboard.app.preview.search")}</span></div>
-            <div className="mp-phone__meal">
-              <img src="/images/pakhlai-hero-feast.webp" alt="" />
-              <span><small>{t("marketplace.dashboard.app.preview.popular")}</small><strong>{t("marketplace.dashboard.app.preview.feast")}</strong><b>{t("marketplace.dashboard.common.price", { amount: "890" })}</b></span>
-            </div>
-            <div className="mp-phone__track">
-              <PackageCheck />
-              <span><small>{t("marketplace.dashboard.app.preview.orderStatus")}</small><strong>{t("marketplace.dashboard.app.preview.onTheWay")}</strong></span>
-            </div>
-          </div>
-        </div>
-        <div className="mp-phone-note mp-phone-note--bottom">
-          <span><Truck /></span>
-          <div><strong>{t("marketplace.dashboard.app.preview.onTheWay")}</strong><small>{t("marketplace.dashboard.app.preview.liveUpdates")}</small></div>
-        </div>
+        {release ? <small>v{release.version} · {(release.sizeBytes / 1024 / 1024).toFixed(1)} MB</small> : null}
       </div>
     </section>
   );
@@ -705,7 +683,7 @@ function PreferencesPanel({
               <span><CircleHelp /></span>
               <h3>{t("marketplace.dashboard.support.title")}</h3>
               <p>{t("marketplace.dashboard.support.description")}</p>
-              <a href="mailto:contact@pakhlai.com">contact@pakhlai.com <ArrowRight /></a>
+              <a href="mailto:contact@pakhlai.com">contact@pakhlai.com</a>
             </div>
             <Link className="mp-setting-row" to="/orders" onClick={onClose}>
               <span><ReceiptText /></span>
@@ -728,7 +706,7 @@ function MobileNav({ customer, onOpenPanel, onSearch }) {
   const { t } = useLandingTranslation();
   return (
     <nav className="mp-mobile-nav" aria-label={t("marketplace.dashboard.nav.mobileLabel")}>
-      <button type="button" className="is-active" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}><Home /><span>{t("marketplace.dashboard.nav.home")}</span></button>
+      <button type="button" className="is-active" onClick={() => document.getElementById("marketplace-top")?.scrollIntoView({ behavior: "smooth" })}><Home /><span>{t("marketplace.dashboard.nav.home")}</span></button>
       <button type="button" onClick={onSearch}><Search /><span>{t("marketplace.nav.explore")}</span></button>
       <Link to={customer ? "/orders" : "/login"}><ReceiptText /><span>{t("marketplace.footer.links.orders")}</span></Link>
       <button type="button" onClick={() => onOpenPanel("saved")}><Heart /><span>{t("marketplace.dashboard.nav.saved")}</span></button>
@@ -888,7 +866,7 @@ export default function SmoothMarketplace() {
     const next = dishes.filter((dish) => {
       const restaurant = restaurantBySlug.get(dish.restaurant_slug);
       if (selectedCuisine && ![dish.category, dish.category_dari, dish.category_pashto]
-        .some((category) => [selectedCuisine.name, selectedCuisine.name_dari, selectedCuisine.name_pashto].includes(category))) return false;
+        .some((category) => Boolean(category) && [selectedCuisine.name, selectedCuisine.name_dari, selectedCuisine.name_pashto].includes(category))) return false;
       if (filters.openOnly && restaurant?.is_open !== true) return false;
       if (filters.deliveryOnly) {
         if (location?.coordinates && restaurant?.delivers_to_location !== true) return false;
@@ -951,19 +929,12 @@ export default function SmoothMarketplace() {
   };
 
   return (
-    <div className="mp-marketplace" dir={direction}>
-      <MarketplaceSidebar
-        customer={customer}
-        favoriteCount={favoriteCount}
-        onOpenPanel={setPanel}
-        onSearch={focusSearch}
-      />
-
+    <div className="mp-marketplace" id="marketplace-top" dir={direction}>
       <div className="mp-page">
         <header className="mp-topbar">
-          <Link to="/" className="mp-brand mp-brand--mobile" aria-label={t("marketplace.dashboard.nav.homeLabel")}>
+          <Link to="/" className="mp-brand mp-brand--header" aria-label={t("marketplace.dashboard.nav.homeLabel")}>
             <span><img src="/rms-mark-96.png" alt="" width="90" height="96" /></span>
-            <div><strong>Pakhlai</strong></div>
+            <div><strong>Pakhlai</strong><small>{t("marketplace.brand.tagline")}</small></div>
           </Link>
 
           <form
@@ -1001,13 +972,13 @@ export default function SmoothMarketplace() {
                     <p>{t("marketplace.search.recent")}</p>
                     {recentSearches.map((item) => (
                       <button key={item} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => setQuery(item)}>
-                        <Clock3 aria-hidden="true" /><span>{item}</span><ArrowRight aria-hidden="true" />
+                        <Clock3 aria-hidden="true" /><span>{item}</span>
                       </button>
                     ))}
                   </>
                 ) : suggestions.length ? suggestions.map((item) => (
                   <Link key={item.key} to={item.path} role="option">
-                    <Search aria-hidden="true" /><span><strong>{item.label}</strong><small>{item.meta}</small></span><ArrowRight aria-hidden="true" />
+                    <Search aria-hidden="true" /><span><strong>{item.label}</strong><small>{item.meta}</small></span>
                   </Link>
                 )) : query.trim().length >= 2 && !loading ? (
                   <span className="mp-search-suggestions__empty">{t("marketplace.search.noResultsDescription")}</span>
@@ -1017,31 +988,39 @@ export default function SmoothMarketplace() {
           </form>
 
           <div className="mp-topbar__actions">
-            <button type="button" className="mp-location-button" onClick={() => setPanel("addresses")}>
+            <button type="button" className="mp-location-button" aria-label={location?.label || t("marketplace.location.placeholder")} onClick={() => setPanel("addresses")}>
               <span><MapPin aria-hidden="true" /></span>
               <span><small>{t("marketplace.location.label")}</small><strong>{location?.label || t("marketplace.location.placeholder")}</strong></span>
               <ChevronDown aria-hidden="true" />
             </button>
+            <MarketplaceDownloadButton />
             <MarketplaceCart carts={carts} restaurants={discovery.restaurants} />
             {customer ? (
               <CustomerAccountMenu compact className="mp-account-menu" />
             ) : (
-              <Link className="mp-login-button" to="/login">
+              <Link className="mp-login-button" to="/login" aria-label={t("marketplace.nav.login")}>
                 <UserRound aria-hidden="true" /><span>{t("marketplace.nav.login")}</span>
               </Link>
             )}
           </div>
         </header>
 
+        <MarketplaceNavigation
+          customer={customer}
+          favoriteCount={favoriteCount}
+          onOpenPanel={setPanel}
+          onSearch={focusSearch}
+        />
+
         <main className="mp-main">
           <section className="mp-welcome">
             <div className="mp-welcome__copy">
-              <p>{getGreeting(customer?.username, t)} <span aria-hidden="true">👋</span></p>
+              <p>{getGreeting(customer?.username, t)}</p>
               <h1>{t("marketplace.dashboard.hero.titleStart")} <em>{t("marketplace.dashboard.hero.titleAccent")}</em></h1>
               <span>{t("marketplace.dashboard.hero.description")}</span>
               <div className="mp-welcome__actions">
                 <button type="button" onClick={() => document.getElementById("all-menu")?.scrollIntoView({ behavior: "smooth" })}>
-                  {t("marketplace.dashboard.hero.findMeal")} <ArrowRight aria-hidden="true" />
+                  {t("marketplace.dashboard.hero.findMeal")}
                 </button>
                 <button type="button" onClick={() => setPanel("addresses")}>
                   <LocateFixed aria-hidden="true" /> {location ? location.label : t("marketplace.dashboard.hero.setLocation")}
@@ -1064,7 +1043,7 @@ export default function SmoothMarketplace() {
                 <p className="mp-kicker"><Store aria-hidden="true" /> {location?.coordinates ? t("marketplace.discovery.eyebrow") : t("marketplace.dashboard.discovery.kabul")}</p>
                 <h2>{location?.coordinates ? t("marketplace.discovery.title") : t("marketplace.dashboard.discovery.title")}</h2>
               </div>
-              <a href="#all-menu">{t("marketplace.dashboard.discovery.allMenus")} <ArrowRight aria-hidden="true" /></a>
+              <a href="#all-menu">{t("marketplace.dashboard.discovery.allMenus")}</a>
             </div>
             {loading ? (
               <CardSkeletons />
@@ -1201,7 +1180,7 @@ export default function SmoothMarketplace() {
               </button>
               <label>
                 <span>{t("marketplace.dashboard.filters.price")}</span>
-                <select value={filters.price} onChange={(event) => setFilters((current) => ({ ...current, price: event.target.value }))}>
+                <select aria-label={t("marketplace.dashboard.filters.price")} value={filters.price} onChange={(event) => setFilters((current) => ({ ...current, price: event.target.value }))}>
                   <option value="all">{t("marketplace.dashboard.filters.anyPrice")}</option>
                   <option value="under250">{t("marketplace.dashboard.filters.under250")}</option>
                   <option value="250to500">{t("marketplace.dashboard.filters.from250to500")}</option>
@@ -1210,7 +1189,7 @@ export default function SmoothMarketplace() {
               </label>
               <label>
                 <span>{t("marketplace.dashboard.filters.sort")}</span>
-                <select value={filters.sort} onChange={(event) => setFilters((current) => ({ ...current, sort: event.target.value }))}>
+                <select aria-label={t("marketplace.dashboard.filters.sort")} value={filters.sort} onChange={(event) => setFilters((current) => ({ ...current, sort: event.target.value }))}>
                   <option value="recommended">{t("marketplace.dashboard.filters.recommended")}</option>
                   <option value="popular">{t("marketplace.dashboard.filters.mostOrdered")}</option>
                   <option value="rating">{t("marketplace.dashboard.filters.topRated")}</option>
@@ -1272,7 +1251,7 @@ export default function SmoothMarketplace() {
               <h2>{t("marketplace.dashboard.about.title")}</h2>
               <p>{t("marketplace.dashboard.about.description")}</p>
               <div>
-                <Link to="/about">{t("marketplace.dashboard.about.aboutLink")} <ArrowRight /></Link>
+                <Link to="/about">{t("marketplace.dashboard.about.aboutLink")}</Link>
                 <a href="mailto:contact@pakhlai.com?subject=Join Pakhlai">{t("marketplace.dashboard.about.partner")}</a>
               </div>
             </div>

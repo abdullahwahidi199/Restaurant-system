@@ -1,131 +1,92 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { TicketPercent } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import instance from "../../../api/axiosInstance";
-import DiscountRequestCard from "./DiscountRequestCard";
+import DiscountRequestsTable from "./DiscountRequestsTable";
 import useDiscountSocket from "../../../hooks/useDiscoutSocket";
 import PaginationControls from "../../ui/PaginationControls";
-import { useTranslation as useAutoTranslation } from "react-i18next";
+import PageHeader from "../../../modules/shared/erp/components/PageHeader";
+import { getApiErrorMessage } from "../../../utils/apiError";
 
 const PAGE_SIZE = 20;
-const normalizePaginatedResponse = (data) =>
-  Array.isArray(data)
-    ? { results: data, count: data.length, next: null, previous: null }
-    : {
-        results: data?.results || [],
-        count: data?.count || 0,
-        next: data?.next || null,
-        previous: data?.previous || null,
-      };
 
 export default function DiscountRequestMain() {
-  const { t: autoT } = useAutoTranslation();
+  const { t } = useTranslation();
   const [requests, setRequests] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [actionLoading, setActionLoading] = useState(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [pagination, setPagination] = useState({
-    count: 0,
-    next: null,
-    previous: null,
-  });
-  const fetchPendingDiscountRequests = async (targetPage = page) => {
+  const [pagination, setPagination] = useState({ count: 0, next: null, previous: null });
+
+  const fetchPendingRequests = useCallback(async (targetPage = page) => {
     try {
-      setError("");
       setLoading(true);
-      const res = await instance.get(
-        "orders/manager/discount-requests/pending/",
-        {
-          params: {
-            page: targetPage,
-            page_size: PAGE_SIZE,
-            search: search || undefined,
-          },
-        },
-      );
-      const payload = normalizePaginatedResponse(res.data);
-      setRequests(payload.results);
-      setPagination({
-        count: payload.count,
-        next: payload.next,
-        previous: payload.previous,
+      setError("");
+      const res = await instance.get("/orders/manager/discount-requests/pending/", {
+        params: { page: targetPage, page_size: PAGE_SIZE, search: search || undefined },
       });
+      const payload = Array.isArray(res.data)
+        ? { results: res.data, count: res.data.length, next: null, previous: null }
+        : res.data;
+      if (!payload.results.length && targetPage > 1) {
+        setPage(targetPage - 1);
+        return;
+      }
+      setRequests(payload.results);
+      setPagination({ count: payload.count, next: payload.next, previous: payload.previous });
     } catch (error) {
-      console.log(error);
-      setError(error.message);
+      setError(getApiErrorMessage(error, t("legacy.failed_to_fetch_discount_requests_please_try_again_d2a7c666")));
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, search, t]);
 
   useEffect(() => {
-    fetchPendingDiscountRequests(page);
-  }, [page, search]);
+    fetchPendingRequests();
+  }, [fetchPendingRequests]);
 
-  const approveRequest = async (id) => {
+  const handleAction = async (id, action) => {
+    if (actionLoading !== null) return;
     try {
-      await instance.patch(
-        `/orders/discounts/${id}/approveOrReject/`,
-        {
-          action: "approve",
-        },
-      );
-
-      fetchPendingDiscountRequests(page);
+      setActionLoading(id);
+      setError("");
+      await instance.patch(`/orders/discounts/${id}/approveOrReject/`, { action });
+      await fetchPendingRequests();
     } catch (error) {
-      console.log(error);
+      setError(getApiErrorMessage(error, t("legacy.something_went_wrong_8d886c0b")));
+    } finally {
+      setActionLoading(null);
     }
   };
 
-  const rejectRequest = async (id) => {
-    try {
-      await instance.patch(
-        `/orders/discounts/${id}/approveOrReject/`,
-        {
-          action: "reject",
-        },
-      );
-
-      fetchPendingDiscountRequests(page);
-    } catch (error) {
-      console.log(error);
+  const handleDiscountMessage = useCallback((data) => {
+    if (["NEW_DISCOUNT_REQUEST", "DISCOUNT_APPROVED", "DISCOUNT_REJECTED"].includes(data.type)) {
+      fetchPendingRequests();
     }
-  };
+  }, [fetchPendingRequests]);
+  useDiscountSocket(handleDiscountMessage);
 
-  useDiscountSocket((data) => {
-    console.log("DISCOUNT REALTIME:", data);
-
-    if (data.type === "NEW_DISCOUNT_REQUEST") {
-      setRequests((prev) => {
-        const exists = prev.find((r) => r.id === data.discount.id);
-
-        // if request already exists -> update it
-        if (exists) {
-          return prev.map((req) =>
-            req.id === data.discount.id ? data.discount : req,
-          );
-        }
-
-        // if new pending request -> add it
-        if (data.discount.status === "pending") {
-          if (page === 1) {
-            setPagination((current) => ({
-              ...current,
-              count: Number(current.count || 0) + 1,
-            }));
-            return [data.discount, ...prev].slice(0, PAGE_SIZE);
-          }
-          fetchPendingDiscountRequests(page);
-        }
-
-        return prev;
-      });
-    }
-  });
-  if (loading) {
-    <div>{autoT("dashboard.loading")}</div>;
-  }
   return (
-    <div className="space-y-4">
+    <section className="w-full min-w-0 space-y-4">
+      <PageHeader
+        icon={TicketPercent}
+        title={t("legacy.discount_requests_c1f68f1c")}
+        description={t("legacy.review_and_manage_pending_discount_approvals_b5997c7b")}
+        actions={
+          <>
+            <span className="theme-badge theme-badge-warning">
+              {pagination.count} {t("stats.pending")}
+            </span>
+          </>
+        }
+      />
+      {error && (
+        <div role="alert" className="rounded-lg border border-[var(--theme-danger)] bg-[var(--theme-danger-soft)] px-3 py-2 text-sm text-[var(--theme-danger-hover)]">
+          {error}
+        </div>
+      )}
       <div className="theme-card flex flex-col gap-2 p-3 md:flex-row md:items-center">
         <input
           type="search"
@@ -134,7 +95,8 @@ export default function DiscountRequestMain() {
             setPage(1);
             setSearch(event.target.value);
           }}
-          placeholder={autoT("legacy.search_order_table_customer_reason_d05d8939")}
+          placeholder={t("legacy.search_order_table_customer_reason_d05d8939")}
+          aria-label={t("legacy.search_order_table_customer_reason_d05d8939")}
           className="theme-input h-9 min-w-0 flex-1 px-3"
         />
         <button
@@ -145,28 +107,16 @@ export default function DiscountRequestMain() {
           }}
           className="theme-btn theme-btn-outline h-9 px-3"
         >
-          {autoT("inventory_manager.common.reset")}
+          {t("inventory_manager.common.reset")}
         </button>
       </div>
-      {error && (
-        <div className="rounded-lg border border-[var(--theme-danger)] bg-[var(--theme-danger-soft)] px-4 py-3 text-sm text-[var(--theme-danger-hover)]">
-          {error}
-        </div>
-      )}
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {requests.length > 0 ? (
-          requests.map((req) => (
-            <DiscountRequestCard
-              key={req.id}
-              request={req}
-              onApprove={approveRequest}
-              onReject={rejectRequest}
-            />
-          ))
-        ) : (
-          <div>{autoT("legacy.no_requests_yet_f5c431d3")}</div>
-        )}
-      </div>
+      <DiscountRequestsTable
+        requests={requests}
+        loading={loading}
+        actionLoading={actionLoading}
+        onApprove={(id) => handleAction(id, "approve")}
+        onReject={(id) => handleAction(id, "reject")}
+      />
       <PaginationControls
         page={page}
         count={pagination.count}
@@ -175,6 +125,6 @@ export default function DiscountRequestMain() {
         onPageChange={setPage}
         pageSize={PAGE_SIZE}
       />
-    </div>
+    </section>
   );
 }

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,4 +57,10 @@ const manifest = {
 const temporaryManifest = join(downloadsDir, "android.json.partial");
 writeFileSync(temporaryManifest, `${JSON.stringify(manifest, null, 2)}\n`);
 renameSync(temporaryManifest, join(downloadsDir, "android.json"));
+// The deployment contains the release referenced by the manifest.
+for (const entry of readdirSync(downloadsDir)) {
+  if (/^pakhlai-[\w.+-]+\.apk$/.test(entry) && entry !== filename) {
+    unlinkSync(join(downloadsDir, entry));
+  }
+}
 console.log(`Verified and prepared ${filename} (${(apkBytes.length / 1024 / 1024).toFixed(1)} MB). Run npm run build and deploy dist, including downloads/.`);

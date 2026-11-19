@@ -8,7 +8,9 @@ Generate these files by running `npm run publish:android` from `frontend` after
 building the signed Flutter release. The publisher verifies the Android package,
 signature, and non-debuggable status, then copies the APK and creates a manifest
 with its version, size, SHA-256 checksum, and public signing-certificate digest.
-These generated artifacts are intentionally excluded from Git.
+After publishing, older Pakhlai APKs are removed from this directory so the next
+website build uploads only the current release. These generated artifacts are
+intentionally excluded from Git.
 
 `npm run build` copies this directory into `dist/downloads`. Deploy the entire
 `dist` directory, including downloads, to make the button work for public users.

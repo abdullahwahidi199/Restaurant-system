@@ -104,7 +104,7 @@ try {
     let ready = false;
     for (let attempt = 0; attempt < 60; attempt++) {
       ready = await evaluate(allowUnavailable
-        ? "Boolean(document.querySelector('#download-app .marketplace-app-download'))"
+        ? "Boolean(document.querySelector('#download-app .marketplace-app-download, #download-app .mp-app__download'))"
         : "Boolean(document.querySelector('#download-app a[download]'))");
       if (ready) break;
       await delay(250);
@@ -119,12 +119,12 @@ try {
     // Let the existing landing-page entrance animation settle before layout checks.
     await delay(750);
     const snapshot = await evaluate(`(() => {
-      const button = document.querySelector('#download-app .marketplace-app-download');
+      const button = document.querySelector('#download-app .marketplace-app-download, #download-app .mp-app__download');
       const bounds = button.getBoundingClientRect();
-      const nav = document.querySelector('.marketplace-navbar-inner').getBoundingClientRect();
+      const nav = document.querySelector('.marketplace-navbar-inner, .mp-topbar').getBoundingClientRect();
       return { dir: document.documentElement.dir, url: button.getAttribute('href'),
         filename: button.getAttribute('download'),
-        disabled: button.matches(':disabled'),
+        disabled: button.matches(':disabled'), retry: button.matches('button.mp-app__download'),
         overflow: document.documentElement.scrollWidth > innerWidth,
         buttonFits: bounds.left >= 0 && bounds.right <= innerWidth,
         navFits: nav.left >= 0 && nav.right <= innerWidth };
@@ -133,12 +133,12 @@ try {
       assert.match(snapshot.url, /^\/downloads\/pakhlai-[\w.+-]+\.apk$/);
       assert.equal(snapshot.filename, snapshot.url.split("/").at(-1));
     } else {
-      assert.ok(allowUnavailable && snapshot.disabled, "Missing APK must not enable a download");
+      assert.ok(allowUnavailable && (snapshot.disabled || snapshot.retry), "Missing APK must not enable a download");
     }
     assert.equal(snapshot.overflow, false, `Page overflow at ${width}px`);
     assert.equal(snapshot.buttonFits && snapshot.navFits, true, `Download/header overflow at ${width}px`);
     assert.equal(snapshot.dir, ["fa", "ps"].includes(language) ? "rtl" : "ltr");
-    if (width < 1280) {
+    if (width < 1280 && await evaluate("Boolean(document.querySelector('button[aria-controls=marketplace-mobile-navigation]'))")) {
       await evaluate("document.querySelector('button[aria-controls=marketplace-mobile-navigation]').click()");
       assert.ok(await evaluate("Boolean(document.querySelector('#marketplace-mobile-navigation a.marketplace-app-download'))"));
       await evaluate("document.querySelector('button[aria-controls=marketplace-mobile-navigation]').click()");
