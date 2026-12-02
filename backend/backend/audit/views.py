@@ -54,7 +54,7 @@ class AuditLogListView(generics.ListAPIView):
         else:
             staff = user.staff_profile
             qs = qs.filter(restaurant=staff.restaurant)
-            if staff.role not in {"Admin", "BranchAdmin", "OperationsManager"}:
+            if staff.role not in {"Admin", "BranchAdmin", "OperationsManager", "InventoryManager"}:
                 qs = qs.exclude(object_type=PRODUCTION_MOVEMENT_OBJECT_TYPE)
             branch = get_requested_branch(
                 self.request,
@@ -126,7 +126,7 @@ class ProductionMovementListView(AuditLogListView):
     """Read-only, production-specific audit feed for authorized operators."""
 
     permission_classes = [
-        IsSuperAdmin | IsRestaurantAdmin | IsOperationsManager,
+        IsSuperAdmin | IsRestaurantAdmin | IsOperationsManager | IsInventoryManager,
         IsSameRestaurant,
         IsRestaurantActive,
     ]

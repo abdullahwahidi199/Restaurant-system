@@ -5,6 +5,7 @@ import {
   ClipboardList,
   FileText,
   Globe2,
+  History,
   PackageSearch,
   PanelLeftClose,
   PanelLeftOpen,
@@ -157,6 +158,13 @@ export default function InventoryManagerNavbar({
         defaultValue: "Daily Production",
       }),
       icon: ChefHat,
+    },
+    {
+      to: "/inventory-manager/daily-production-movements",
+      label: t("production.movements", {
+        defaultValue: "Daily production movements",
+      }),
+      icon: History,
     },
   ];
 

@@ -105,6 +105,7 @@ import DiscountRequestMain from "./component/Manager/DiscountRequest/DiscountReq
 import AdminDiscountsMain from "./component/Admin/Discounts/AdminDiscountsMain";
 import AllDiscounts from "./component/Admin/Discounts/AllDiscounts";
 import DeliveryOrderForm from "./component/Cashier/components/DeliveryOrderForm";
+import CallOperatorOrders from "./component/CallOperator/CallOperatorOrders";
 import PlatterDetails from "./component/Admin/MenuManagement/PlatterDetails";
 import PublicPlatterDetails from "./component/PublicMenu/PlatterDetails";
 import Platters from "./component/Admin/MenuManagement/Platters";
@@ -409,6 +410,10 @@ function App() {
           <Route path="inventory/low-stock" element={<LowStockAlertsPage />} />
           <Route path="inventory/reports" element={<InventoryReportsPage />} />
           <Route path="daily-production" element={<DailyProduction />} />
+          <Route
+            path="daily-production-movements"
+            element={<ProductionMovementPage />}
+          />
           <Route path="expenses" element={<ExpensesMain />} />
           <Route path="expenses/history" element={<ExpenseHistory />} />
           <Route path="expenses/:id" element={<IndividualExpense />} />
@@ -630,7 +635,7 @@ function App() {
           element={
             <RequireAuth allowedRoles={["Call_operator"]}>
               <RequireActiveRestaurant>
-                <DeliveryOrderForm />
+                <CallOperatorOrders />
               </RequireActiveRestaurant>
             </RequireAuth>
           }

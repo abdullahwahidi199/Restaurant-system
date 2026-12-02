@@ -15,6 +15,7 @@ import {
 import Select from "react-select";
 
 import instance from "../../../api/axiosInstance";
+import { getApiErrorMessage } from "../../../utils/apiError";
 import { useTranslation as useAutoTranslation } from "react-i18next";
 
 const inputClass = "theme-input h-11 w-full px-3 text-sm";
@@ -40,6 +41,7 @@ const selectStyles = {
   }),
   singleValue: (base) => ({ ...base, color: themeVar("--theme-text-primary") }),
   input: (base) => ({ ...base, color: themeVar("--theme-text-primary") }),
+  menuPortal: (base) => ({ ...base, zIndex: 60 }),
   menu: (base) => ({
     ...base,
     zIndex: 60,
@@ -84,6 +86,7 @@ export default function PlatterAddModal({
                  const { t: autoT } = useAutoTranslation();
   const [menuItems, setMenuItems] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
   const [imagePreview, setImagePreview] = useState("");
 
   const [formData, setFormData] = useState({
@@ -177,6 +180,22 @@ export default function PlatterAddModal({
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (loading) return;
+
+    setError("");
+    if (!selectedcategoryid) {
+      setError(
+        autoT("platter_form.category_required", {
+          defaultValue: "Select a menu category before creating a platter.",
+        }),
+      );
+      return;
+    }
+    if (validItems.length === 0) {
+      setError(autoT("legacy.please_select_at_least_one_item_cc00fadd"));
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -208,7 +227,14 @@ export default function PlatterAddModal({
       onItemAdded();
       onClose();
     } catch (err) {
-      console.error(err.response?.data || err);
+      setError(
+        getApiErrorMessage(
+          err,
+          autoT("platter_form.create_failed", {
+            defaultValue: "Could not create the platter. Please try again.",
+          }),
+        ),
+      );
     } finally {
       setLoading(false);
     }
@@ -493,6 +519,11 @@ export default function PlatterAddModal({
           </div>
 
           <div className="sticky bottom-0 -mx-5 mt-5 flex flex-col gap-3 border-t border-gray-200 bg-white/95 px-5 py-4 backdrop-blur sm:flex-row sm:items-center sm:justify-end">
+            {error && (
+              <p role="alert" className="text-sm text-rose-600 sm:me-auto sm:flex-1">
+                {error}
+              </p>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -502,9 +533,7 @@ export default function PlatterAddModal({
             </button>
             <button
               type="submit"
-              disabled={
-                loading || !selectedcategoryid || validItems.length === 0
-              }
+              disabled={loading}
               className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[var(--theme-primary)] px-5 text-sm font-semibold text-[var(--theme-text-inverse)] shadow-sm transition hover:bg-[var(--theme-primary-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--theme-primary)] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading ? (

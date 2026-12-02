@@ -178,6 +178,43 @@ class OrderPaymentIntegrityTests(TestCase):
         self.assertEqual(order.received_by, self.cashier_user.staff_profile)
         return order
 
+    def test_call_operator_can_create_takeaway_and_delivery_orders(self):
+        operator = self._staff_user("call-operator", "Call_operator")
+        self.client.force_authenticate(operator)
+        self.branch.delivery_available = True
+        self.branch.min_order_amount = Decimal("0.00")
+        self.branch.delivery_radius_km = Decimal("10.00")
+        self.branch.save(update_fields=[
+            "delivery_available", "min_order_amount", "delivery_radius_km",
+        ])
+
+        for order_type in ["takeaway", "delivery"]:
+            with self.subTest(order_type=order_type):
+                payload = {
+                    "name": "Phone customer",
+                    "phone": "0700000001",
+                    "order_type": order_type,
+                    "note": "Customer order",
+                    "items": [{"menu_item": self.menu_item.id, "quantity": 2}],
+                }
+                if order_type == "delivery":
+                    payload.update(address="Customer street", distance_km=1)
+                response = self.client.post(
+                    "/api/orders/orders/",
+                    payload,
+                    format="json",
+                    HTTP_X_BRANCH_ID=str(self.branch.id),
+                )
+                self.assertEqual(response.status_code, 201, response.data)
+                order = Order.objects.get(pk=response.data["id"])
+                self.assertEqual(order.order_type, order_type)
+                self.assertEqual(order.restaurant_id, self.restaurant.id)
+                self.assertEqual(order.branch_id, self.branch.id)
+                self.assertEqual(order.created_by, operator.staff_profile)
+                self.assertEqual(order.items.get().quantity, 2)
+                if order_type == "takeaway":
+                    self.assertEqual(order.delivery_fee, Decimal("0.00"))
+
     def test_paid_order_remains_paid_when_fetched_later(self):
         order, _ = self._create_order()
         self._mark_paid(order)
